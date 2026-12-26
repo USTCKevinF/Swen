@@ -1,0 +1,9 @@
+{
+  "src-tauri/src/tray.rs": "e2dfa94461412b8123517fbc548dc84cf6be4eaaece5e6079a8134c945ce4e0a",
+  "src/components/explain/LocalPreview.vue": "852536cbb7675d91e80b3f8c205f05a9e2ddfd58aa06ce340b784adc1ba63e05",
+  "src/components/settings/BrandMark.vue": "e1a72a4f5b7d6b736ead51b52d1011452e3cec5e9338083d4e6b482d2920866c",
+  "src/components/settings/ModelCatalog.vue": "3ca46243de069c660f68e8bac94f8e9b9e8b0234b14cd062be9c1b29afca37da",
+  "src/components/settings/ProviderForm.vue": "183b289d77c014b0cb24930d66ffe12d615e9b474b4106bc4ffb9beee8d7ad4d",
+  "src/components/settings/model.vue": "55e9ba8e1171d5989882a600f6ba75e607c0f28471caad5a60821ff0509ce1ea",
+  "src/views/settings.vue": "9a8eab61ac0ca4094ba1d30520a5b155015d0fd369e041fcf02ba5050464714c"
+}

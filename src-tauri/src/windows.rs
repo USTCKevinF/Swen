@@ -1,6 +1,5 @@
 use crate::config::{get_config_value as get, StoreWrapper};
-use crate::ocr::recognize;
-use crate::screenshot::system_screenshot;
+use crate::screenshot::selected_text;
 use crate::APP;
 use log::warn;
 use mouse_position::mouse_position::Mouse;
@@ -300,15 +299,13 @@ pub fn handle_screenshot_ocr_shortcut(app: &AppHandle, _: &Shortcut, event: Shor
     let id = INPUT.lock().unwrap().begin();
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let Ok(capture) = system_screenshot() else {
-            return;
-        };
-        if INPUT.lock().unwrap().latest != id {
-            return;
-        }
-        if let Ok(text) = recognize(&handle, &capture.0, "auto") {
-            let h = handle.clone();
-            let _ = handle.run_on_main_thread(move || submit_text(&h, id, text));
+        match selected_text(&handle, || INPUT.lock().unwrap().latest == id) {
+            Ok(Some(text)) => {
+                let h = handle.clone();
+                let _ = handle.run_on_main_thread(move || submit_text(&h, id, text));
+            }
+            Ok(None) => {}
+            Err(_) => warn!("截图文字识别失败"),
         }
     });
 }

@@ -10,30 +10,33 @@ const file = new URL('../src/components/settings/shortcut.vue', import.meta.url)
 const script = parse(readFileSync(file, 'utf8')).descriptor.scriptSetup.content
 const { code } = transformSync(script.replace(/^import .*$/gm, ''), { loader: 'ts' })
 const component = new Function('api', `
-  const { ref, onMounted, useI18n, store, invoke, ElMessage, document, HTMLInputElement } = api;
+  const { ref, useI18n, invoke, ElMessage, document, HTMLInputElement } = api;
   ${code}
-  return { selectionTranslate, ocr, callSwen, setOcr, keyDown, handleFocus, registerHandler };
+  return { loaded, selectionTranslate, ocr, callSwen, setOcr, keyDown, handleFocus, registerHandler };
 `)
 
-async function setup() {
-  const mounts = [], errors = [], calls = []
+async function setup(delay) {
+  const errors = [], calls = []
   const values = {
     shortcut_text_selection: 'Option+E',
     shortcut_screenshot_ocr: 'Option+R',
     shortcut_app_activation: 'Option+Q'
   }
   const ui = component({
-    ref, onMounted: f => mounts.push(f), useI18n: () => ({}),
-    store: { get: async k => values[k] },
+    ref, useI18n: () => ({}),
     document: { activeElement: null }, HTMLInputElement: class {},
     ElMessage: { success() {}, error: msg => errors.push(msg) },
-    async invoke(command, { name, shortcut }) {
+    async invoke(command, { name, shortcut } = {}) {
+      if (command === 'load_shortcuts') {
+        await delay
+        return { ...values }
+      }
       calls.push([command, name, shortcut])
       if (Object.keys(values).some(k => k !== name && values[k] === shortcut)) throw Error('conflict')
       values[name] = shortcut
     }
   })
-  await Promise.all(mounts.map(f => f()))
+  if (!delay) await ui.loaded
   function type(code) {
     ui.keyDown({ preventDefault() {}, altKey: true, code }, ui.setOcr)
   }
@@ -75,4 +78,18 @@ test('a pending save cannot overwrite a newer draft', async () => {
   await pending
   assert.equal(ui.ocr.value, 'Option+Z')
   assert.equal(values.shortcut_screenshot_ocr, 'Option+T')
+})
+
+test('loading shortcuts preserves a cleared draft and waits for an early save', async () => {
+  let release
+  const waiting = new Promise(resolve => { release = resolve })
+  const { ui, type, calls } = await setup(waiting)
+  type('KeyT')
+  const save = ui.registerHandler('shortcut_screenshot_ocr', ui.ocr.value)
+  ui.keyDown({ preventDefault() {}, keyCode: 8 }, ui.setOcr)
+  assert.deepEqual(calls, [])
+  release()
+  await save
+  assert.deepEqual(calls, [['update_shortcut_from_frontend', 'shortcut_screenshot_ocr', 'Option+T']])
+  assert.equal(ui.ocr.value, '')
 })

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import {transformSync} from 'esbuild'
 import * as vue from 'vue'
 
+const load=(path,mocks)=>compile(readFileSync('src/'+path+'.ts','utf8'),mocks)
 const idle=()=>new Promise(r=>setImmediate(r))
 const script=name=>readFileSync('src/'+name+'.vue','utf8').split('<script setup lang="ts">')[1].split('</script>')[0]
 function compile(source,mocks){
@@ -55,11 +56,13 @@ test('blur preserves streams and drafts, history snapshots are isolated and part
       async select(){throw Error('read error')}
     })}}
   }
-  const util=name=>compile(readFileSync('src/utils/'+name+'.ts','utf8'),mocks)
-  mocks['./platforms']=util('platforms')
-  mocks['../../utils/chat']=mocks['../utils/chat']=util('chat')
-  mocks['../../utils/prompts']=util('prompts')
-  mocks['../../utils/database']=util('database')
+  mocks['./platforms']=load('utils/platforms',mocks)
+  mocks['../utils/chat']=load('utils/chat',mocks)
+  mocks['../utils/prompts']=load('utils/prompts',mocks)
+  mocks['./database']=load('utils/database',mocks)
+  mocks['../utils/chat-history']=load('utils/chat-history',mocks)
+  mocks['./useChatDisplay']=load('composables/useChatDisplay',mocks)
+  mocks['../../composables/useChatSession']=load('composables/useChatSession',mocks)
   globalThis.window=globalThis
   globalThis.document={hidden:false,hasFocus:()=>true,querySelector:s=>s.includes('overflow-y-auto')?viewport:null}
   globalThis.ResizeObserver=class {constructor(fn){events.resize=fn}observe(){}}
@@ -90,10 +93,15 @@ test('blur preserves streams and drafts, history snapshots are isolated and part
   assert.equal(viewport.scrollTop,20)
   viewport.scrollHeight=350
   events.resize()
+  // A follow-up scroll was queued before the user moved up. It must be ignored.
+  await new Promise(resolve=>requestAnimationFrame(resolve))
   assert.equal(viewport.scrollTop,20)
   viewport.scrollTop=250
   events.scroll()
   events.resize()
+  events.resize()
+  assert.equal(viewport.scrollTop,250)
+  await new Promise(resolve=>requestAnimationFrame(resolve))
   assert.equal(viewport.scrollTop,350)
   viewport.scrollHeight=410
   await end()
@@ -142,5 +150,85 @@ test('blur preserves streams and drafts, history snapshots are isolated and part
   assert.ok(notices.includes('历史记录保存失败'))
   await events.close({preventDefault(){}})
   assert.equal(chat.chatHistory.value.length,0)
-  await assert.rejects(mocks['../../utils/database'].getPaginatedChatHistory(1,10),/read error/)
+  fail=false
+  const archived=writes.length
+  send('没有正文')
+  emit({error:'offline'})
+  await idle()
+  assert.equal(chat.chatHistory.value[0].answer,'offline')
+  assert.equal(writes.length,archived)
+  send('问题')
+  assert.deepEqual(last().prompt.messages.map(m=>m.role),['system','user'])
+  emit({text:'截断'})
+  emit({text:'的内容'})
+  emit({metrics:{truncated:true}})
+  await idle()
+  assert.equal(writes.at(-1).values[0],'问题')
+  assert.equal(writes.at(-1).values[1],'Q: 问题\n\nA: 截断的内容\n\n> 回答已达到输出上限')
+  send('继续')
+  assert.equal(last().prompt.messages.at(-2).content,'截断的内容')
+  await end()
+  assert.equal(writes.length,archived+1)
+  await assert.rejects(mocks['./database'].getPaginatedChatHistory(1,10),/read error/)
+})
+
+test('first text is immediate, later fragments share a frame and finalization drains it', t => {
+  const previous = { requestAnimationFrame: globalThis.requestAnimationFrame, cancelAnimationFrame: globalThis.cancelAnimationFrame }
+  t.after(() => Object.assign(globalThis, previous))
+  const frames = new Map()
+  let nextId = 0, first = 0
+  globalThis.requestAnimationFrame = fn => {
+    frames.set(++nextId, fn)
+    return nextId
+  }
+  globalThis.cancelAnimationFrame = id => frames.delete(id)
+  const { createAnswerBuffer } = load('composables/useChatDisplay', { vue })
+  const buffer = createAnswerBuffer(() => { first++ })
+  buffer.append('  ')
+  assert.equal(first, 0)
+  buffer.append('开头')
+  assert.equal(buffer.text.value, '  开头')
+  assert.equal(frames.size, 0)
+  buffer.append('，')
+  buffer.append('结尾')
+  assert.equal(frames.size, 1)
+  assert.equal(buffer.text.value, '  开头')
+  assert.equal(buffer.flush(), '  开头，结尾')
+  assert.equal(buffer.flush(), '  开头，结尾')
+  assert.equal(first, 1)
+  assert.equal(frames.size, 0)
+})
+
+test('a pending or failed write cannot block or overwrite a new conversation', async () => {
+  const writes = [], failures = []
+  let rejectFirst
+  const first = new Promise((_, reject) => { rejectFirst = reject })
+  const { createHistoryWriter } = load('utils/chat-history', {
+    './database': {
+      async saveChatHistory(snapshot) {
+        writes.push(snapshot)
+        if (writes.length === 1) return first
+        return snapshot.id ?? writes.length
+      }
+    }
+  })
+  const previous = createHistoryWriter(() => failures.push('previous'))
+  const current = createHistoryWriter(() => failures.push('current'))
+  previous('甲', '一', 'A')
+  previous('乙', '二', 'A')
+  current('新问题', '新回答', 'B')
+  await idle()
+  assert.deepEqual(writes.map(w => w.response), ['Q: 甲\n\nA: 一', 'Q: 新问题\n\nA: 新回答'])
+  rejectFirst(Error('disk busy'))
+  await idle()
+  current('追问', '回答', 'B')
+  previous('丙', '三', 'A')
+  await idle()
+  assert.deepEqual(failures, ['previous'])
+  assert.deepEqual(writes.map(w => [w.content, w.model, w.id]), [
+    ['甲', 'A', undefined], ['新问题', 'B', undefined], ['甲', 'A', undefined],
+    ['新问题', 'B', 2], ['甲', 'A', 3]
+  ])
+  assert.equal(writes[2].response, 'Q: 甲\n\nA: 一\n\nQ: 乙\n\nA: 二')
+  assert.equal(writes[3].response, 'Q: 新问题\n\nA: 新回答\n\nQ: 追问\n\nA: 回答')
 })

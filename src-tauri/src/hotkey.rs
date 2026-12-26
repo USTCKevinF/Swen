@@ -1,4 +1,4 @@
-use crate::config::{get_config_value, StoreWrapper};
+use crate::config::{get_config_value, require_settings, save_value};
 use crate::windows::{
     handle_app_activation_shortcut, handle_screenshot_ocr_shortcut, handle_text_selection_shortcut,
 };
@@ -6,7 +6,7 @@ use crate::APP;
 use log::warn;
 use once_cell::sync::Lazy;
 use std::{collections::HashMap, sync::Mutex};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, WebviewWindow};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent};
 
 type Handler = fn(&AppHandle, &Shortcut, ShortcutEvent);
@@ -32,20 +32,21 @@ const BINDINGS: [(&str, &str, Handler); 3] = [
 // must never unregister another action's working shortcut.
 static ACTIVE: Lazy<Mutex<HashMap<&'static str, Shortcut>>> = Lazy::new(Default::default);
 
-fn save(name: &str, key: &str) -> Result<(), String> {
-    let state = APP.get().unwrap().state::<StoreWrapper>();
-    let store = state.0.lock().map_err(|_| "无法读取快捷键设置")?;
-    let previous = store.get(name);
-    store.set(name, key);
-    if let Err(err) = store.save() {
-        if let Some(value) = previous {
-            store.set(name, value);
-        } else {
-            store.delete(name);
-        }
-        return Err(err.to_string());
-    }
-    Ok(())
+#[tauri::command]
+pub fn load_shortcuts(window: WebviewWindow) -> Result<HashMap<&'static str, String>, String> {
+    require_settings(&window)?;
+    Ok(BINDINGS
+        .into_iter()
+        .map(|(name, default, _)| {
+            let saved = get_config_value(name);
+            let key = saved
+                .as_ref()
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or(default);
+            (name, key.to_owned())
+        })
+        .collect())
 }
 
 pub fn initialize_default_shortcuts() {
@@ -53,7 +54,7 @@ pub fn initialize_default_shortcuts() {
         if get_config_value(name).and_then(|v| v.as_str().map(|s| !s.trim().is_empty()))
             != Some(true)
         {
-            if let Err(err) = save(name, default) {
+            if let Err(err) = save_value(name, default.into()) {
                 warn!("无法保存默认快捷键 {name}: {err}");
             }
         }
@@ -105,7 +106,7 @@ fn apply(name: &str, key: &str, persist: bool) -> Result<(), String> {
         |key| manager.unregister(key).map_err(|e| e.to_string()),
         || {
             if persist {
-                save(name, key.trim())
+                save_value(name, key.trim().into())
             } else {
                 Ok(())
             }
@@ -143,7 +144,12 @@ pub fn initialize_shortcut_handler(shortcut: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn update_shortcut_from_frontend(name: &str, shortcut: &str) -> Result<(), String> {
+pub fn update_shortcut_from_frontend(
+    window: WebviewWindow,
+    name: &str,
+    shortcut: &str,
+) -> Result<(), String> {
+    require_settings(&window)?;
     apply(name, shortcut, true)
 }
 
