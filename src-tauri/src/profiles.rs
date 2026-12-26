@@ -93,9 +93,31 @@ fn presets() -> Book {
 fn normalize(s: &str) -> &str {
     s.trim().trim_end_matches('/')
 }
+// A locked Keychain during upgrade can leave a single legacy credential.
+// Only retry for the original endpoint. Never replace a newly saved key.
+fn pending_migration(b: &Book, base: &str) -> Option<usize> {
+    let mut candidates = b
+        .providers
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.auth == "legacy");
+    let (index, p) = candidates.next()?;
+    (candidates.next().is_none() && !p.url.is_empty() && p.url == normalize(base)).then_some(index)
+}
+
 pub fn init() -> Result<(), String> {
     if config::get_config_value(KEY).is_some() {
-        return book().map(|_| ());
+        let mut b = book()?;
+        if let Some(i) = pending_migration(&b, &old("llm.baseURL")) {
+            if let Ok(id) = vault::put(old("llm.apiKey").trim()) {
+                b.providers[i].auth = id.clone();
+                if let Err(error) = persist(&b, true) {
+                    vault::retire(&id);
+                    return Err(error);
+                }
+            }
+        }
+        return Ok(());
     }
     let mut b = presets();
     let url = normalize(&old("llm.baseURL")).to_owned();
@@ -461,6 +483,22 @@ pub async fn list_models(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retry_only_the_matching_legacy_key() {
+        let mut b = presets();
+        b.providers[0].auth = "legacy".into();
+        b.providers[1].auth = "saved-key".into();
+        assert_eq!(
+            pending_migration(&b, "https://openrouter.ai/api/v1/"),
+            Some(0)
+        );
+        assert_eq!(pending_migration(&b, DEEP), None);
+        b.providers[1].auth = "legacy".into();
+        assert_eq!(pending_migration(&b, config::ORIGIN), None);
+        b.providers[0].auth = "saved-key".into();
+        assert_eq!(pending_migration(&b, config::ORIGIN), None);
+    }
+
     #[test]
     fn unselected_and_unconfigured_cannot_be_activated() {
         let mut b = presets();

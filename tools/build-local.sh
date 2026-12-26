@@ -7,7 +7,8 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/Library/Caches/com.swen-app.s
 export MACOSX_DEPLOYMENT_TARGET=12.0
 export CARGO_PROFILE_RELEASE_OPT_LEVEL=2
 export CARGO_PROFILE_RELEASE_DEBUG=0
-node_modules/.bin/tauri build --ci --bundles app -- --locked -j 6
+node_modules/.bin/tauri build --ci --no-bundle -- --locked -j 6
+node_modules/.bin/tauri bundle --ci --bundles app --config '{"bundle":{"macOS":{"signingIdentity":null}}}'
 # Sync software can put Finder metadata back immediately after xattr removal.
 # Stage the generated bundle outside the project before signing its helpers.
 cache="$HOME/Library/Caches/com.swen-app.swen"

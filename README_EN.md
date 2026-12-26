@@ -29,7 +29,7 @@ Set the Base URL to the API root such as `https://example.com/v1`. Swen appends 
 
 ## Data and network access
 
-- New keys go into macOS Keychain. Swen migrates existing single-provider settings. If Keychain is unavailable, Swen displays a warning and continues using the old configuration until you save the key again.
+- New keys go into macOS Keychain. Swen migrates existing single-provider settings. If Keychain is unavailable, Swen displays a warning and continues using the old configuration and retries migration at the next launch.
 - Settings and SQLite history stay on your Mac. Swen sends questions, selected or recognized text and the configured conversation context to your selected provider.
 - The Rust backend streams responses over pooled connections. When using OpenRouter, focusing the window may trigger a warm-up request without a key or prompt.
 - Swen uses Tauri 2 with Vue 3 and TypeScript.
