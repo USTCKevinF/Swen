@@ -32,3 +32,59 @@ test('only complete recent Q/A pairs, no phantom first user, current input is ne
   const long={...current,content:'abc'.repeat(20000)}
   assert.deepEqual(context([system,...pair,long],10,1000),[system,long])
 })
+
+test('long selection keeps its summary and excerpts for follow-up, even with recent turns',()=>{
+  const selection={role:'user',content:'开头'+'文'.repeat(6200)+'结尾'}
+  const summary={role:'assistant',content:'这是原文摘要'}
+  const messages=context([system,selection,summary,...pair,current],6,6144)
+  assert.equal(messages.length,6)
+  assert.match(messages[1].content,/^开头.*\n.*省略.*\n.*结尾$/)
+  assert.deepEqual(messages.slice(2),[summary,...pair,current])
+  assert.ok(messages.reduce((n,m)=>n+m.content.length+5,0)<=6144)
+  assert.equal(selection.content.length,6204)
+  const largeAnswer={...summary,content:'😀'.repeat(1000)}
+  const shortened=context([system,selection,largeAnswer,current],1,300)
+  assert.equal(shortened.length,4)
+  for(const m of shortened)assert.doesNotThrow(()=>encodeURIComponent(m.content))
+})
+
+test('Tauri channel frees callbacks on terminal packet, early rejection and cancellation',async()=>{
+  let id=0,channel
+  const key=()=>'_'+channel.id
+  globalThis.window={__TAURI_INTERNALS__:{
+    transformCallback(callback){window['_'+(++id)]=callback;return id},
+    async invoke(cmd,args){
+      if(cmd==='cancel_stream')return
+      channel=args.onEvent
+      if(args.prompt.model==='invalid')throw Error('denied')
+    },
+  }}
+  const cfg={...mod.defaults,...api}
+  const text=[]
+  const run=(options={})=>mod.request({...cfg,...options},[current],s=>text.push(s))
+  await assert.rejects(run({extras:'bad'}).result,/JSON/)
+  assert.equal(id,0)
+  await assert.rejects(run({model:'invalid'}).result,/denied/)
+  assert.equal(window[key()],undefined)
+  const success=run()
+  await new Promise(r=>setImmediate(r))
+  const send=(id,message)=>window[key()]({id,message})
+  send(2,{metrics:{chars:2}})
+  send(1,{text:'乙'})
+  send(0,{text:'甲'})
+  assert.equal((await success.result).chars,2)
+  assert.deepEqual(text,['甲','乙'])
+  assert.equal(window[key()],undefined)
+  const failure=run()
+  send(0,{error:'offline'})
+  await assert.rejects(failure.result,/offline/)
+  assert.equal(window[key()],undefined)
+  const aborted=run()
+  aborted.cancel()
+  await assert.rejects(aborted.result,/取消/)
+  send(0,{text:'late'})
+  send(1,{error:'cancelled'})
+  assert.deepEqual(text,['甲','乙'])
+  assert.equal(window[key()],undefined)
+  delete globalThis.window
+})

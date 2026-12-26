@@ -4,7 +4,7 @@ import {invoke} from '@tauri-apps/api/core'
 import {useI18n} from 'vue-i18n'
 import {ArrowLeft,ArrowDown,ArrowUp,Plus,Search,Refresh,Close,Rank} from '@element-plus/icons-vue'
 import {ElMessage} from 'element-plus'
-import {clone,display,mergeCatalog,providerName,root,seed,selectedModels,type Provider,type Remote} from '../../utils/platforms'
+import {addManual,clone,composing,display,mergeCatalog,providerName,root,seed,selectedModels,type Provider,type Remote} from '../../utils/platforms'
 import BrandMark from './BrandMark.vue'
 const props=defineProps<{provider:Provider,secret:string,editing:boolean,active:string,busy:boolean}>()
 const emit=defineEmits<{back:[],save:[value:Provider]}>()
@@ -70,8 +70,10 @@ async function flip(){
 async function add(){
   if(!manualOk.value)return
   const id=manualId.value.trim(),p=draft.value
-  if(!p.models.some(m=>m.id===id))p.models.push({id,name:id,manual:true})
-  if(!checked.value.has(id))p.selected.push(id)
+  if(!addManual(p,id)){
+    ElMessage.warning(say('已达到 10,000 个模型的保存上限','This provider has reached the 10,000-model limit'))
+    return
+  }
   tab(true);limit.value=Math.max(p.selected.length,70)
   await nextTick()
   if(list.value)list.value.scrollTop=list.value.scrollHeight
@@ -106,10 +108,10 @@ onUnmounted(()=>loaded.value=false)
    <div class="identity"><BrandMark :kind="draft.kind"/><h2 class="clip">{{providerName(draft,en)||say('自定义平台','Custom provider')}}</h2></div>
    <button class="text-btn" data-testid="manual" @click="flip"><el-icon><component :is="manual?ArrowLeft:Plus"/></el-icon>{{manual?say('返回搜索','Search'):say('手动添加','Add by ID')}}</button>
   </div>
-  <form v-if="manual" class="inline" @submit.prevent="add">
-   <input v-model="manualId" ref="typing" class="input" maxlength="256" :placeholder="say('输入完整的模型 ID','Enter a model ID')" autocomplete="off" spellcheck="false"/>
-   <button class="action primary" type="submit" :disabled="!manualOk">{{say('添加并选中','Add & select')}}</button>
-  </form>
+  <div v-if="manual" class="inline">
+   <input v-model="manualId" ref="typing" @keydown.enter="!composing($event)&&add()" class="input" maxlength="256" :placeholder="say('输入完整的模型 ID','Enter a model ID')" autocomplete="off" spellcheck="false"/>
+   <button class="action primary" type="button" @click="add" :disabled="!manualOk">{{say('添加并选中','Add & select')}}</button>
+  </div>
   <label v-else class="searchbox">
    <el-icon><Search/></el-icon>
    <input v-model="query" data-testid="catalog-query" :placeholder="say('搜索模型名称或 ID','Search name or model ID')" @input="pageTop" autocomplete="off" spellcheck="false"/>

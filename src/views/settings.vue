@@ -9,7 +9,7 @@ import About from '../components/settings/about.vue';
 import Funding from '../components/settings/funding.vue';
 import History from '../components/settings/history.vue';
 import { Setting, Operation, Monitor, InfoFilled, MilkTea, Document } from '@element-plus/icons-vue'
-import { loadConfig, hasKey, watchConfig } from '../utils/chat';
+import { readActiveBook, watchSelection, type Book } from '../utils/platforms';
 
 const { t } = useI18n();
 const currentWindow = getCurrentWindow();
@@ -18,12 +18,14 @@ const currentComponent = ref<keyof typeof componentMap>('General');
 const activeIndex = ref('1');
 
 const isModelConfigured = ref(false)
-const refresh = async () => {
-  const cfg=await loadConfig()
-  isModelConfigured.value=Boolean(cfg.baseURL && hasKey(cfg) && cfg.model)
+let revision=0
+function updateStatus({active,model}:Pick<Book,'active'|'model'>){
+  ++revision
+  isModelConfigured.value=!!(active && model)
 }
+let disposed=false
 let unsubscribe:(()=>void)|undefined
-onUnmounted(()=>unsubscribe?.())
+onUnmounted(()=>{disposed=true;unsubscribe?.()})
 
 const switchComponent = (componentName: keyof typeof componentMap, index: string) => {
   currentComponent.value = componentName;
@@ -33,8 +35,10 @@ const switchComponent = (componentName: keyof typeof componentMap, index: string
 onMounted(async () => {
   try {
     await currentWindow.show();
-    unsubscribe=await watchConfig(refresh)
-    await refresh()
+    unsubscribe=await watchSelection(updateStatus)
+    if(disposed){unsubscribe();return}
+    const initial=await readActiveBook()
+    if(!revision)updateStatus(initial)
     if(!isModelConfigured.value && currentComponent.value==='General')switchComponent('Model','3')
   } catch (err) {
     console.error(err)

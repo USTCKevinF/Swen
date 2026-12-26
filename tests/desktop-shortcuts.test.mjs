@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import { transformSync } from 'esbuild'
+import { ref } from 'vue'
+import { parse } from 'vue/compiler-sfc'
+
+// Exercise the real settings script with no desktop registration or store writes.
+const file = new URL('../src/components/settings/shortcut.vue', import.meta.url)
+const script = parse(readFileSync(file, 'utf8')).descriptor.scriptSetup.content
+const { code } = transformSync(script.replace(/^import .*$/gm, ''), { loader: 'ts' })
+const component = new Function('api', `
+  const { ref, onMounted, useI18n, store, invoke, ElMessage, document, HTMLInputElement } = api;
+  ${code}
+  return { selectionTranslate, ocr, callSwen, setOcr, keyDown, handleFocus, registerHandler };
+`)
+
+async function setup() {
+  const mounts = [], errors = [], calls = []
+  const values = {
+    shortcut_text_selection: 'Option+E',
+    shortcut_screenshot_ocr: 'Option+R',
+    shortcut_app_activation: 'Option+Q'
+  }
+  const ui = component({
+    ref, onMounted: f => mounts.push(f), useI18n: () => ({}),
+    store: { get: async k => values[k] },
+    document: { activeElement: null }, HTMLInputElement: class {},
+    ElMessage: { success() {}, error: msg => errors.push(msg) },
+    async invoke(command, { name, shortcut }) {
+      calls.push([command, name, shortcut])
+      if (Object.keys(values).some(k => k !== name && values[k] === shortcut)) throw Error('conflict')
+      values[name] = shortcut
+    }
+  })
+  await Promise.all(mounts.map(f => f()))
+  function type(code) {
+    ui.keyDown({ preventDefault() {}, altKey: true, code }, ui.setOcr)
+  }
+  return { ui, type, values, calls, errors }
+}
+
+test('focus, modifier alone and typing only affect shortcut drafts', async () => {
+  const { ui, type, values, calls } = await setup()
+  assert.equal(ui.selectionTranslate.value, 'Option+E')
+  assert.equal(ui.callSwen.value, 'Option+Q')
+  await ui.handleFocus(ui.ocr.value, ui.setOcr)
+  type('AltLeft')
+  assert.equal(ui.ocr.value, 'Option+R')
+  type('KeyT')
+  assert.equal(ui.ocr.value, 'Option+T')
+  assert.equal(values.shortcut_screenshot_ocr, 'Option+R')
+  assert.deepEqual(calls, [])
+})
+
+test('save commits once, conflict rolls back to latest saved shortcut', async () => {
+  const { ui, type, values, calls, errors } = await setup()
+  const save = () => ui.registerHandler('shortcut_screenshot_ocr', ui.ocr.value)
+  type('KeyT')
+  await Promise.all([save(), save()])
+  assert.deepEqual(calls, [['update_shortcut_from_frontend', 'shortcut_screenshot_ocr', 'Option+T']])
+  type('KeyE')
+  await save()
+  assert.match(errors[0], /conflict/)
+  assert.equal(values.shortcut_screenshot_ocr, 'Option+T')
+  assert.equal(ui.ocr.value, 'Option+T')
+  assert.equal(values.shortcut_text_selection, 'Option+E')
+})
+
+test('a pending save cannot overwrite a newer draft', async () => {
+  const { ui, type, values } = await setup()
+  type('KeyT')
+  const pending = ui.registerHandler('shortcut_screenshot_ocr', ui.ocr.value)
+  type('KeyZ')
+  await pending
+  assert.equal(ui.ocr.value, 'Option+Z')
+  assert.equal(values.shortcut_screenshot_ocr, 'Option+T')
+})

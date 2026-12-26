@@ -1,7 +1,7 @@
 {
   "name": "Swen",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.2.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -21,8 +21,10 @@
     "@tauri-apps/plugin-store": "^2.2.0",
     "babel-runtime": "^6.26.0",
     "element-plus": "^2.9.3",
+    "highlight.js": "11.11.1",
     "katex": "^0.16.21",
     "md-editor-v3": "^5.2.1",
+    "mermaid": "11.15.0",
     "openai": "^4.77.4",
     "vue": "^3.5.13",
     "vue-i18n": "^9.2.2",

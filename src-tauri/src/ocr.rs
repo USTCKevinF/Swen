@@ -1,18 +1,21 @@
-use dirs::cache_dir;
 use log::info;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::Manager;
 
 #[tauri::command(async)]
 #[cfg(target_os = "macos")]
 pub fn system_ocr(app_handle: tauri::AppHandle, lang: &str) -> Result<String, String> {
-    let mut app_cache_dir_path = cache_dir().expect("Get Cache Dir Failed");
-    app_cache_dir_path.push(&app_handle.config().identifier.clone());
-    if !app_cache_dir_path.exists() {
-        std::fs::create_dir_all(&app_cache_dir_path).map_err(|e| e.to_string())?;
-    }
-    app_cache_dir_path.push("Swen_screenshot.png");
-    info!("OCR 缓存目录: {:?}", app_cache_dir_path);
+    let path = app_handle
+        .path()
+        .app_cache_dir()
+        .map_err(|e| e.to_string())?
+        .join("Swen_screenshot.png");
+    let result = recognize(&app_handle, &path, lang);
+    let _ = std::fs::remove_file(path);
+    result
+}
+
+pub fn recognize(app_handle: &tauri::AppHandle, path: &Path, lang: &str) -> Result<String, String> {
     let arch = std::env::consts::ARCH;
     let resource_dir: PathBuf = app_handle
         .path()
@@ -22,14 +25,13 @@ pub fn system_ocr(app_handle: tauri::AppHandle, lang: &str) -> Result<String, St
 
     info!("OCR 二进制文件路径: {:?}", bin_path);
     let output = match std::process::Command::new(bin_path)
-        .arg(app_cache_dir_path.to_str().unwrap())
+        .arg(path)
         .arg(lang)
         .output()
     {
         Ok(v) => v,
         Err(e) => return Err(e.to_string()),
     };
-    let _ = std::fs::remove_file(&app_cache_dir_path);
     if output.status.success() {
         let content = String::from_utf8(output.stdout).unwrap_or_default();
         Ok(content)

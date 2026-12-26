@@ -50,3 +50,31 @@ test('DeepSeek and Qwen use independent formats',()=>{
  assert.deepEqual(thinkingOptions(p,m),{thinking:{type:'enabled'},reasoning_effort:'max'})
  assert.deepEqual(thinkingOptions({kind:'ali',format:'ali'},{id:'qwen4-max',thinking:true,level:'high'}),{enable_thinking:true,reasoning_effort:'high'})
 })
+test('refresh replaces vendor capabilities without forgetting manual IDs or user preferences',()=>{
+ const p=router()
+ p.models.push({id:'x',name:'x',manual:true,thinking:true,level:'high',turns:9})
+ p.selected=['x']
+ mergeCatalog(p,[{id:'x',reasoning:{mandatory:true,supported_efforts:['high'],default_effort:'high'}}])
+ assert.equal(capabilities(p,p.models[0]).required,true)
+ mergeCatalog(p,[{id:'x',reasoning:null,effort:null}])
+ const m=p.models[0]
+ assert.deepEqual(thinkingOptions(p,m),{})
+ assert.deepEqual(m,{id:'x',name:'x',manual:true,thinking:true,level:'high',turns:9})
+ mergeCatalog(p,[{id:'other'}])
+ assert.equal(p.models.find(x=>x.id==='x').manual,true)
+})
+test('IME composition and WebKit keycode 229 do not submit',()=>{
+ assert.equal(api.composing({isComposing:true,keyCode:13}),true)
+ assert.equal(api.composing({isComposing:false,keyCode:229}),true)
+ assert.equal(api.composing({isComposing:false,keyCode:13}),false)
+})
+test('manual IDs and preferences survive a full 10,000-entry remote catalog',()=>{
+ const p=router()
+ const rows=Array.from({length:10000},(_,i)=>({id:'id-'+i}))
+ mergeCatalog(p,rows)
+ assert.equal(api.addManual(p,'personal'),true)
+ mergeCatalog(p,rows)
+ assert.equal(p.models.length,10000)
+ assert.deepEqual(visible({providers:[p]})[0].models.map(m=>m.id),[LITE,FLASH,'personal'])
+ assert.equal(p.models.find(m=>m.id===LITE).level,'high')
+})

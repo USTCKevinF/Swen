@@ -22,29 +22,46 @@ pub(crate) static CLIENT: Lazy<Client> = Lazy::new(|| {
 });
 type Pending = HashMap<String, (String, oneshot::Sender<()>)>;
 static ACTIVE: Lazy<Mutex<Pending>> = Lazy::new(Default::default);
-static LAST_USE: Lazy<Mutex<Option<Instant>>> = Lazy::new(Default::default);
+type WarmTimes = HashMap<&'static str, Instant>;
+static LAST_USE: Lazy<Mutex<WarmTimes>> = Lazy::new(Default::default);
+
+// Never guess a destination from a user-supplied URL. Only preconnect to
+// exact official endpoints, with no credentials, body, redirects or inference.
+fn warm_url(base: &str) -> Option<&'static str> {
+    match base {
+        crate::config::ORIGIN => Some("https://openrouter.ai/"),
+        crate::profiles::DEEP | "https://api.deepseek.com/v1" => Some("https://api.deepseek.com/"),
+        "https://dashscope.aliyuncs.com/compatible-mode/v1" => {
+            Some("https://dashscope.aliyuncs.com/")
+        }
+        "https://ark.cn-beijing.volces.com/api/v3" => Some("https://ark.cn-beijing.volces.com/"),
+        _ => None,
+    }
+}
+fn reserve_warm(times: &mut WarmTimes, origin: &'static str, now: Instant) -> bool {
+    if times
+        .get(origin)
+        .is_some_and(|last| now.duration_since(*last) < Duration::from_secs(65))
+    {
+        return false;
+    }
+    times.insert(origin, now);
+    true
+}
 
 #[tauri::command]
 pub async fn warm_chat() {
-    // Only a known read-only endpoint, without a key, prompt, or inference.
-    let Ok(book) = crate::profiles::book() else {
+    let Ok(book) = crate::profiles::load_active_profile() else {
         return;
     };
-    if !book
-        .active_profile()
-        .is_some_and(|p| p.url == crate::config::ORIGIN)
-    {
+    let Some(origin) = book.active_profile().and_then(|p| warm_url(&p.url)) else {
+        return;
+    };
+    if !reserve_warm(&mut LAST_USE.lock().unwrap(), origin, Instant::now()) {
         return;
     }
-    {
-        let mut last = LAST_USE.lock().unwrap();
-        if last.is_some_and(|t| t.elapsed() < Duration::from_secs(65)) {
-            return;
-        }
-        *last = Some(Instant::now());
-    }
     let _ = CLIENT
-        .head("https://openrouter.ai/")
+        .head(origin)
         .timeout(Duration::from_secs(4))
         .send()
         .await;
@@ -178,8 +195,8 @@ async fn stream_chat(
     if !key.trim().is_empty() {
         r = r.bearer_auth(key.trim())
     }
-    if url.starts_with("https://openrouter.ai/") {
-        *LAST_USE.lock().unwrap() = Some(Instant::now());
+    if let Some(origin) = url.strip_suffix("/chat/completions").and_then(warm_url) {
+        LAST_USE.lock().unwrap().insert(origin, Instant::now());
     }
     let response = r.send().await.map_err(|e| {
         if e.is_timeout() {
@@ -217,25 +234,37 @@ async fn stream_chat(
         }
         send(json!({"text":s}))
     };
-    while let Some(part) = tokio::time::timeout(Duration::from_secs(90), bytes.next())
-        .await
-        .map_err(|_| "响应超时")?
-    {
-        let part = part.map_err(|_| "网络连接中断")?;
+    // Some compatible services send finish_reason without [DONE] and keep
+    // the socket open. Give usage a bounded grace period after the final token.
+    let mut trailer_deadline = None;
+    loop {
+        let deadline = trailer_deadline
+            .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(90));
+        let part = match tokio::time::timeout_at(deadline, bytes.next()).await {
+            Ok(Some(Ok(part))) => part,
+            Ok(None) => break,
+            _ if state.finish.is_some() => break,
+            Err(_) => return Err("响应超时".into()),
+            Ok(Some(Err(_))) => return Err("网络连接中断".into()),
+        };
         state.push(&part, &mut output)?;
         if state.complete {
             break;
         }
+        if state.finish.is_some() && trailer_deadline.is_none() {
+            trailer_deadline = Some(tokio::time::Instant::now() + Duration::from_millis(300));
+        }
     }
     state.end(&mut output)?;
     drop(output);
-    // A usage / [DONE] trailer may arrive before the last HTTP frame.
-    // Consume it for connection reuse without blocking the UI on a stalled peer.
     if state.complete {
-        let _ = tokio::time::timeout(Duration::from_millis(100), async {
-            while bytes.next().await.is_some() {}
-        })
-        .await;
+        // Drain the remaining HTTP frames for connection reuse off the UI path.
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(Duration::from_millis(250), async {
+                while let Some(Ok(_)) = bytes.next().await {}
+            })
+            .await;
+        });
     }
     let span = last.saturating_sub(first.unwrap_or(last));
     let cps = if span >= 10 {
@@ -298,6 +327,34 @@ pub async fn receive_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn warm_only_exact_hosts_and_throttle_separately() {
+        for base in [
+            "http://api.deepseek.com",
+            "https://api.deepseek.com.example",
+            "https://custom.example/v1",
+            "https://openrouter.ai/api/v1?x=1",
+        ] {
+            assert_eq!(warm_url(base), None);
+        }
+        let first = warm_url(crate::profiles::DEEP).unwrap();
+        let second = warm_url(crate::config::ORIGIN).unwrap();
+        assert_eq!(warm_url("https://api.deepseek.com/v1"), Some(first));
+        let mut times = WarmTimes::new();
+        let now = Instant::now();
+        assert!(reserve_warm(&mut times, first, now));
+        assert!(!reserve_warm(
+            &mut times,
+            first,
+            now + Duration::from_secs(64)
+        ));
+        assert!(reserve_warm(&mut times, second, now));
+        assert!(reserve_warm(
+            &mut times,
+            first,
+            now + Duration::from_secs(65)
+        ));
+    }
     #[test]
     fn all_splits() {
         let data=concat!(": keep-alive\r\n\r\n","data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"隐藏\"}}]}\n\n",

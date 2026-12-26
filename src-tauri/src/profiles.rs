@@ -1,12 +1,18 @@
 use crate::{config, vault, APP};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::HashSet, sync::Mutex, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Mutex,
+    time::Duration,
+};
 use tauri::{Emitter, Manager, WebviewWindow};
 const KEY: &str = "llm.platforms";
 pub const DEEP: &str = "https://api.deepseek.com";
 const ALI: &str = "https://dashscope.aliyuncs.com/compatible-mode/v1";
 static WRITE: Mutex<()> = Mutex::new(());
+// Only the selected model and a Keychain reference are needed for chat.
+static ACTIVE: Mutex<Option<Book>> = Mutex::new(None);
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
@@ -63,6 +69,150 @@ impl Book {
     pub fn active_profile(&self) -> Option<&Provider> {
         self.find(&self.active).filter(|p| p.has(&self.model))
     }
+    fn active_only(&self) -> Book {
+        let Some(p) = self.active_profile() else {
+            return Book::default();
+        };
+        let Some(m) = p.models.iter().find(|m| m["id"] == self.model) else {
+            return Book::default();
+        };
+        Book {
+            active: self.active.clone(),
+            model: self.model.clone(),
+            providers: vec![Provider {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                kind: p.kind.clone(),
+                url: p.url.clone(),
+                auth: p.auth.clone(),
+                selected: vec![self.model.clone()],
+                models: vec![m.clone()],
+                format: p.format.clone(),
+                last: self.model.clone(),
+                extras: p.extras.clone(),
+                fetched: p.fetched,
+            }],
+        }
+    }
+    fn trim_model_ids(&mut self) -> bool {
+        let dirty = |s: &str| s != s.trim();
+        let mut changed = dirty(&self.model);
+        if changed {
+            self.model = self.model.trim().to_owned();
+        }
+        for p in &mut self.providers {
+            if !dirty(&p.last)
+                && !p.selected.iter().any(|s| dirty(s))
+                && !p.models.iter().any(|m| m["id"].as_str().is_some_and(dirty))
+            {
+                continue;
+            }
+            changed = true;
+            p.last = p.last.trim().to_owned();
+            let mut seen = HashSet::new();
+            p.selected.retain_mut(|id| {
+                *id = id.trim().to_owned();
+                !id.is_empty() && seen.insert(id.clone())
+            });
+            // The same ID may already exist in a subsequently fetched catalog.
+            // Keep the canonical row's capabilities and merge the legacy preferences.
+            let mut by_id = HashMap::<String, usize>::new();
+            let rows = std::mem::take(&mut p.models);
+            for mut m in rows {
+                let Some(raw) = m["id"].as_str() else {
+                    p.models.push(m);
+                    continue;
+                };
+                let id = raw.trim().to_owned();
+                if id.is_empty() {
+                    continue;
+                }
+                let legacy = dirty(raw);
+                if legacy {
+                    if m["name"] == raw {
+                        m["name"] = json!(id)
+                    }
+                    m["id"] = json!(id);
+                }
+                if let Some(&pos) = by_id.get(&id) {
+                    let old = &mut p.models[pos];
+                    if !legacy {
+                        std::mem::swap(old, &mut m)
+                    }
+                    for field in ["thinking", "turns", "level", "manual"] {
+                        if !m[field].is_null() {
+                            old[field] = m[field].take()
+                        }
+                    }
+                } else {
+                    by_id.insert(id, p.models.len());
+                    p.models.push(m);
+                }
+            }
+        }
+        if self.model.is_empty() && !self.active.is_empty() {
+            self.active.clear();
+            changed = true;
+        }
+        changed
+    }
+    fn preferences(
+        &mut self,
+        id: &str,
+        model: &str,
+        thinking: Option<bool>,
+        level: Option<String>,
+        turns: Option<u8>,
+    ) -> Result<Value, String> {
+        if id != self.active || model != self.model {
+            return Err("模型已切换，请重试".into());
+        }
+        if turns.is_some_and(|n| !(1..=16).contains(&n))
+            || level.as_deref().is_some_and(|s| {
+                !matches!(
+                    s,
+                    "" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+                )
+            })
+        {
+            return Err("模型偏好无效".into());
+        }
+        let m = self
+            .providers
+            .iter_mut()
+            .find(|p| p.id == id && p.has(model))
+            .and_then(|p| p.models.iter_mut().find(|m| m["id"] == model))
+            .ok_or("请先选择模型")?;
+        if let Some(on) = thinking {
+            m["thinking"] = json!(on);
+        }
+        if let Some(effort) = level {
+            m["level"] = json!(effort);
+        }
+        if let Some(n) = turns {
+            m["turns"] = json!(n);
+        }
+        Ok(m.clone())
+    }
+    fn remove(&mut self, id: &str, deactivate: bool) -> Result<String, String> {
+        let idx = self
+            .providers
+            .iter()
+            .position(|p| p.id == id)
+            .ok_or("平台不存在")?;
+        if self.active == id {
+            if !deactivate {
+                return Err("请确认停用当前模型".into());
+            }
+            self.active.clear();
+            self.model.clear();
+        }
+        if self.providers[idx].kind == "custom" {
+            Ok(self.providers.remove(idx).auth)
+        } else {
+            Ok(std::mem::take(&mut self.providers[idx].auth))
+        }
+    }
     fn select(&mut self, id: &str, model: &str) -> Result<(), String> {
         let p = self
             .providers
@@ -106,8 +256,9 @@ fn pending_migration(b: &Book, base: &str) -> Option<usize> {
 }
 
 pub fn init() -> Result<(), String> {
-    if config::get_config_value(KEY).is_some() {
-        let mut b = book()?;
+    if let Some(raw) = config::get_config_value(KEY) {
+        let mut b: Book = serde_json::from_value(raw).map_err(|_| "平台配置无法读取")?;
+        let normalized = b.trim_model_ids();
         if let Some(i) = pending_migration(&b, &old("llm.baseURL")) {
             if let Ok(id) = vault::put(old("llm.apiKey").trim()) {
                 b.providers[i].auth = id.clone();
@@ -115,8 +266,13 @@ pub fn init() -> Result<(), String> {
                     vault::retire(&id);
                     return Err(error);
                 }
+                return Ok(());
             }
         }
+        if normalized {
+            return persist(&b, false);
+        }
+        *ACTIVE.lock().unwrap() = Some(b.active_only());
         return Ok(());
     }
     let mut b = presets();
@@ -154,7 +310,7 @@ pub fn init() -> Result<(), String> {
                 Err(_) => p.auth = "legacy".into(),
             }
         }
-        let model = old("llm.model");
+        let model = old("llm.model").trim().to_owned();
         p.extras = old("llm.extras");
         if !model.trim().is_empty() {
             let turns = config::get_config_value("llm.maxContextLength")
@@ -201,6 +357,7 @@ fn persist(b: &Book, erase: bool) -> Result<(), String> {
         }
         return Err("无法保存平台配置".into());
     }
+    *ACTIVE.lock().unwrap() = Some(b.active_only());
     Ok(())
 }
 pub fn book() -> Result<Book, String> {
@@ -210,6 +367,14 @@ pub fn book() -> Result<Book, String> {
 #[tauri::command]
 pub fn load_profiles() -> Result<Book, String> {
     book()
+}
+#[tauri::command]
+pub fn load_active_profile() -> Result<Book, String> {
+    ACTIVE
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| "平台尚未初始化".into())
 }
 fn settings(w: &WebviewWindow) -> Result<(), String> {
     if w.label() != "settings" {
@@ -267,9 +432,32 @@ fn validate(p: &Provider) -> Result<(), String> {
     }
     Ok(())
 }
+fn signal(b: &Book) {
+    let _ = APP.get().unwrap().emit(
+        "chat-config-saved",
+        json!({"active":b.active,"model":b.model}),
+    );
+}
+#[tauri::command]
+pub fn update_model_preferences(
+    window: WebviewWindow,
+    id: String,
+    model: String,
+    thinking: Option<bool>,
+    level: Option<String>,
+    turns: Option<u8>,
+) -> Result<Value, String> {
+    settings(&window)?;
+    let _lock = WRITE.lock().unwrap();
+    let mut b = book()?;
+    let updated = b.preferences(&id, &model, thinking, level, turns)?;
+    persist(&b, false)?;
+    signal(&b);
+    Ok(updated)
+}
 fn changed(b: &Book) {
     let app = APP.get().unwrap();
-    let _ = app.emit("chat-config-saved", ());
+    signal(b);
     if crate::tray::refresh(app, b).is_err() {
         log::warn!("菜单刷新失败");
     }
@@ -291,6 +479,9 @@ pub fn save_provider(
         let mut b = book()?;
         let prev = b.find(&provider.id).cloned();
         let same = prev.as_ref().filter(|p| p.url == provider.url);
+        if b.active == provider.id && same.is_none() && activate.is_none() {
+            return Err("平台地址已变更，请重新选择模型并保存使用".into());
+        }
         provider.auth = same.map(|p| p.auth.clone()).unwrap_or_default();
         let replacement = !new_key.trim().is_empty();
         if replacement {
@@ -340,27 +531,18 @@ pub fn save_provider(
     Ok(b)
 }
 #[tauri::command]
-pub fn remove_provider(window: WebviewWindow, id: String) -> Result<Book, String> {
+pub fn remove_provider(
+    window: WebviewWindow,
+    id: String,
+    deactivate: Option<bool>,
+) -> Result<Book, String> {
     settings(&window)?;
     let b = {
         let _lock = WRITE.lock().unwrap();
         let mut b = book()?;
-        if b.active == id {
-            return Err("请先切换到其他平台".into());
-        }
-        let p = b.find(&id).ok_or("平台不存在")?.clone();
-        if p.kind == "custom" {
-            b.providers.retain(|p| p.id != id)
-        } else {
-            b.providers
-                .iter_mut()
-                .find(|x| x.id == id)
-                .unwrap()
-                .auth
-                .clear()
-        }
-        persist(&b, p.auth == "legacy")?;
-        vault::retire(&p.auth);
+        let auth = b.remove(&id, deactivate.unwrap_or(false))?;
+        persist(&b, auth == "legacy")?;
+        vault::retire(&auth);
         b
     };
     changed(&b);
@@ -393,7 +575,11 @@ pub fn key_for(
     if label == "settings" && !provided.is_empty() {
         return Ok(provided);
     }
-    let b = book()?;
+    let b = if label == "home" {
+        load_active_profile()?
+    } else {
+        book()?
+    };
     if label != "settings" && (label != "home" || b.active != id || model != Some(b.model.as_str()))
     {
         return Err("模型已切换，请重新提问".into());
@@ -483,6 +669,71 @@ pub async fn list_models(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn one_active() -> Book {
+        let mut b = presets();
+        b.providers[0].auth = "fixture".into();
+        b.providers[0].models = vec![json!({"id":"a","turns":5}), json!({"id":"b","level":"low"})];
+        b.providers[0].selected = vec!["a".into(), "b".into()];
+        b.select("router", "a").unwrap();
+        b
+    }
+    #[test]
+    fn trim_legacy_ids_without_duplicate_or_preference_loss() {
+        let mut b = one_active();
+        let p = &mut b.providers[0];
+        p.models
+            .push(json!({"id":" a ","name":" a ","turns":12,"thinking":true}));
+        p.selected.insert(0, " a ".into());
+        p.last = " a ".into();
+        b.model = " a ".into();
+        assert!(b.trim_model_ids());
+        assert!(!b.trim_model_ids());
+        let p = b.active_profile().unwrap();
+        assert_eq!(p.selected, ["a", "b"]);
+        assert_eq!(p.last, "a");
+        assert_eq!(p.models.len(), 2);
+        assert_eq!(p.models[0]["turns"], 12);
+        assert_eq!(p.models[0]["thinking"], true);
+        validate(p).unwrap();
+    }
+    #[test]
+    fn compact_read_and_preferences_only_affect_active_model() {
+        let mut b = one_active();
+        assert!(b
+            .preferences("router", "b", Some(true), None, None)
+            .is_err());
+        assert!(b.preferences("router", "a", None, None, Some(17)).is_err());
+        assert!(b
+            .preferences("router", "a", None, Some("unknown".into()), None)
+            .is_err());
+        b.preferences("router", "a", Some(false), Some("high".into()), None)
+            .unwrap();
+        let view = b.active_only();
+        assert_eq!(view.providers.len(), 1);
+        let p = view.active_profile().unwrap();
+        assert_eq!(
+            p.models,
+            vec![json!({"id":"a","turns":5,"thinking":false,"level":"high"})]
+        );
+        assert_eq!(p.selected, ["a"]);
+        assert_eq!(b.providers[0].models[1], json!({"id":"b","level":"low"}));
+    }
+    #[test]
+    fn removing_active_requires_confirmation_and_never_auto_selects_another() {
+        let mut b = one_active();
+        assert!(b.remove("router", false).is_err());
+        assert!(b.active_profile().is_some());
+        assert_eq!(b.remove("router", true).unwrap(), "fixture");
+        assert!(b.active.is_empty() && b.model.is_empty());
+        assert!(b.active_only().providers.is_empty());
+        assert_eq!(b.providers[0].selected, ["a", "b"]);
+        assert!(!b.providers[0].configured());
+        let mut b = one_active();
+        b.providers[0].kind = "custom".into();
+        b.remove("router", true).unwrap();
+        assert!(b.find("router").is_none());
+        assert!(b.active_profile().is_none());
+    }
     #[test]
     fn retry_only_the_matching_legacy_key() {
         let mut b = presets();

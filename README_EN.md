@@ -31,7 +31,9 @@ Set the Base URL to the API root such as `https://example.com/v1`. Swen appends 
 
 - New keys go into macOS Keychain. Swen migrates existing single-provider settings. If Keychain is unavailable, Swen displays a warning and continues using the old configuration and retries migration at the next launch.
 - Settings and SQLite history stay on your Mac. Swen sends questions, selected or recognized text and the configured conversation context to your selected provider.
-- The Rust backend streams responses over pooled connections. When using OpenRouter, focusing the window may trigger a warm-up request without a key or prompt.
+- Hiding the window on blur preserves drafts and lets the current answer continue. Each turn with a response updates the same history entry. Closing the window, switching models or asking about a new selection starts a fresh conversation.
+- Scroll up to pause automatic scrolling and return to the bottom to resume. Code highlighting, math and Mermaid diagrams load on demand from bundled assets.
+- The Rust backend streams responses over pooled connections. On focus, Swen can warm up an exact official endpoint for the active OpenRouter, DeepSeek, DashScope Beijing or Ark Beijing service. Warm-ups carry no key or prompt and are spaced at least 65 seconds apart per host.
 - Swen uses Tauri 2 with Vue 3 and TypeScript.
 
 ## Build on macOS

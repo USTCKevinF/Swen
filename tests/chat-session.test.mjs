@@ -1,0 +1,146 @@
+// Exercise the real Vue setup scripts with a synthetic WebView, no network or app data.
+import {readFileSync} from 'node:fs'
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {transformSync} from 'esbuild'
+import * as vue from 'vue'
+
+const idle=()=>new Promise(r=>setImmediate(r))
+const script=name=>readFileSync('src/'+name+'.vue','utf8').split('<script setup lang="ts">')[1].split('</script>')[0]
+function compile(source,mocks){
+  const module={exports:{}}
+  const {code}=transformSync(source,{loader:'ts',format:'cjs',target:'es2021'})
+  new Function('module','exports','require',code)(module,module.exports,key=>mocks[key]??{})
+  return module.exports
+}
+
+test('blur preserves streams and drafts, history snapshots are isolated and partial output remains usable',async()=>{
+  const mounted=[],events={},provided={},requests=[],writes=[],notices=[]
+  let model='demo',input=null,hidden=0,cancels=0,allowInsert,fail=false
+  const firstInsert=new Promise(r=>{allowInsert=r})
+  const viewport={
+    clientHeight:100,scrollHeight:200,scrollTop:0,
+    addEventListener(k,fn){events[k]=fn},
+  }
+  const win={
+    onFocusChanged:fn=>{events.focus=fn},onMoved:()=>{},onCloseRequested:fn=>{events.close=fn},
+    hide:async()=>{hidden++},isVisible:async()=>true
+  }
+  const mocks={
+    vue:{...vue,provide:(k,v)=>{provided[k]=v},inject:k=>provided[k],onMounted:f=>mounted.push(f),onUnmounted:()=>{}},
+    'vue-i18n':{useI18n:()=>({locale:vue.ref('zh'),t:s=>s})},
+    'element-plus':{ElMessage:{warning:s=>notices.push(s)}},
+    '@tauri-apps/api/window':{getCurrentWindow:()=>win},
+    '@tauri-apps/api/event':{listen:async(k,fn)=>{events[k]=fn}},
+    '@tauri-apps/api/core':{
+      Channel:class {},
+      async invoke(cmd,args){
+        if(cmd==='load_active_profile')return {active:'p',model,providers:[{
+          id:'p',url:'http://localhost:0',format:'generic',kind:'custom',auth:'anonymous',
+          extras:'',selected:[model],models:[{id:model}]
+        }]}
+        if(cmd==='receive_stream')requests.push(args)
+        if(cmd==='cancel_stream')cancels++
+        if(cmd==='take_input'){const data=input;input=null;return data}
+      }
+    },
+    '@tauri-apps/plugin-sql':{__esModule:true,default:{load:async()=>({
+      async execute(sql,values){
+        if(sql.startsWith('CREATE'))return
+        if(fail)throw Error('disk error')
+        writes.push({sql,values})
+        if(writes.length===1)await firstInsert
+        return {lastInsertId:41,rowsAffected:1}
+      },
+      async select(){throw Error('read error')}
+    })}}
+  }
+  const util=name=>compile(readFileSync('src/utils/'+name+'.ts','utf8'),mocks)
+  mocks['./platforms']=util('platforms')
+  mocks['../../utils/chat']=mocks['../utils/chat']=util('chat')
+  mocks['../../utils/prompts']=util('prompts')
+  mocks['../../utils/database']=util('database')
+  globalThis.window=globalThis
+  globalThis.document={hidden:false,hasFocus:()=>true,querySelector:s=>s.includes('overflow-y-auto')?viewport:null}
+  globalThis.ResizeObserver=class {constructor(fn){events.resize=fn}observe(){}}
+  globalThis.requestAnimationFrame=fn=>setTimeout(fn,16)
+  globalThis.cancelAnimationFrame=clearTimeout
+  const home=compile(script('views/home')+'\nexport {deepseekExplanationRef,messages}',mocks)
+  globalThis.defineProps=()=>({get messages(){return home.messages.value}})
+  globalThis.defineExpose=v=>{home.deepseekExplanationRef.value=v}
+  const chat=compile(script('components/explain/DeepseekExplanation')+'\nexport {chatHistory,newQuestion,handleKeyDown,isLoading}',mocks)
+  await Promise.all(mounted.map(f=>f()))
+  const send=text=>{chat.newQuestion.value=text;chat.handleKeyDown({})}
+  const last=()=>requests.at(-1)
+  const emit=payload=>last().onEvent.onmessage(payload)
+  const end=async()=>{emit({metrics:{}});await idle()}
+  const blur=async()=>{events.focus({payload:false});await new Promise(r=>setTimeout(r,130))}
+  send('Q1')
+  emit({text:'A1'})
+  await blur()
+  assert.equal(hidden,1)
+  assert.equal(cancels,0)
+  assert.equal(chat.isLoading.value,true)
+  events.focus({payload:true})
+  events.resize()
+  assert.equal(viewport.scrollTop,200)
+  viewport.scrollTop=20
+  events.scroll()
+  events.focus({payload:true})
+  assert.equal(viewport.scrollTop,20)
+  viewport.scrollHeight=350
+  events.resize()
+  assert.equal(viewport.scrollTop,20)
+  viewport.scrollTop=250
+  events.scroll()
+  events.resize()
+  assert.equal(viewport.scrollTop,350)
+  viewport.scrollHeight=410
+  await end()
+  assert.equal(viewport.scrollTop,410)
+  assert.equal(writes.length,1)
+  chat.newQuestion.value='draft'
+  await blur()
+  assert.equal(chat.newQuestion.value,'draft')
+  send('Q2')
+  emit({text:'part'})
+  emit({text:'ial'})
+  emit({error:'offline'})
+  await idle()
+  assert.equal(writes.length,1)
+  allowInsert()
+  await idle()
+  assert.match(writes[0].sql,/^INSERT/)
+  assert.match(writes[1].sql,/^UPDATE/)
+  assert.equal(writes[1].values[4],41)
+  assert.match(writes[1].values[1],/partial.*\n\n> .*未完整/)
+  send('继续')
+  assert.equal(last().prompt.messages.at(-2).content,'partial')
+  emit({text:'more'})
+  const previous=last()
+  model='another'
+  await events['chat-config-saved']()
+  previous.onEvent.onmessage({text:'obsolete'})
+  previous.onEvent.onmessage({error:'cancelled'})
+  await idle()
+  assert.equal(cancels,1)
+  assert.ok(writes[2].values[1].includes('more'))
+  assert.equal(chat.chatHistory.value.length,0)
+  input={requestId:1,payload:'字'.repeat(6200)}
+  await events['input-ready']()
+  await vue.nextTick()
+  assert.match(last().prompt.messages[0].content,/总结/)
+  emit({text:'要点'})
+  await end()
+  assert.match(writes[3].sql,/^INSERT/)
+  send('第二点呢')
+  assert.doesNotMatch(last().prompt.messages[0].content,/总结/)
+  assert.equal(last().prompt.messages.at(-2).content,'要点')
+  fail=true
+  emit({text:'detail'})
+  await end()
+  assert.ok(notices.includes('历史记录保存失败'))
+  await events.close({preventDefault(){}})
+  assert.equal(chat.chatHistory.value.length,0)
+  await assert.rejects(mocks['../../utils/database'].getPaginatedChatHistory(1,10),/read error/)
+})

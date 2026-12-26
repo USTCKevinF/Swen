@@ -1,131 +1,203 @@
-use crate::config::{get_config_value, set_config_value};
-use crate::windows::{handle_text_selection_shortcut, handle_screenshot_ocr_shortcut, handle_app_activation_shortcut};
+use crate::config::{get_config_value, StoreWrapper};
+use crate::windows::{
+    handle_app_activation_shortcut, handle_screenshot_ocr_shortcut, handle_text_selection_shortcut,
+};
 use crate::APP;
-use log::{info, warn};
-use tauri::AppHandle;
+use log::warn;
+use once_cell::sync::Lazy;
+use std::{collections::HashMap, sync::Mutex};
+use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent};
 
-fn register_global_shortcut<F>(
-    app_handle: &AppHandle,
-    name: &str,
-    handler: F,
-    key: &str,
-) -> Result<(), String>
-where
-    F: Fn(&AppHandle, &Shortcut, ShortcutEvent) + Send + Sync + 'static,
-{
-    let hotkey = {
-        if key.is_empty() {
-            match get_config_value(name) {
-                Some(v) => v.as_str().unwrap().to_string(),
-                None => {
-                    set_config_value(name, "");
-                    String::new()
-                }
-            }
-        } else {
-            key.to_string()
-        }
-    };
+type Handler = fn(&AppHandle, &Shortcut, ShortcutEvent);
+const BINDINGS: [(&str, &str, Handler); 3] = [
+    (
+        "shortcut_text_selection",
+        "Option+E",
+        handle_text_selection_shortcut,
+    ),
+    (
+        "shortcut_screenshot_ocr",
+        "Option+W",
+        handle_screenshot_ocr_shortcut,
+    ),
+    (
+        "shortcut_app_activation",
+        "Option+Q",
+        handle_app_activation_shortcut,
+    ),
+];
 
-    if !hotkey.is_empty() {
-        match app_handle.global_shortcut().on_shortcut(
-            hotkey.as_str(),
-            move |app_handle, shortcut, event| {
-                handler(app_handle, shortcut, event);
-            },
-        ) {
-            Ok(()) => {
-                info!("Registered global shortcut: {} for {}", hotkey, name);
-            }
-            Err(e) => {
-                warn!("Failed to register global shortcut: {} {:?}", hotkey, e);
-                return Err(e.to_string());
-            }
-        };
+// Only successful registrations belong to us. A conflicting entry in the store
+// must never unregister another action's working shortcut.
+static ACTIVE: Lazy<Mutex<HashMap<&'static str, Shortcut>>> = Lazy::new(Default::default);
+
+fn save(name: &str, key: &str) -> Result<(), String> {
+    let state = APP.get().unwrap().state::<StoreWrapper>();
+    let store = state.0.lock().map_err(|_| "无法读取快捷键设置")?;
+    let previous = store.get(name);
+    store.set(name, key);
+    if let Err(err) = store.save() {
+        if let Some(value) = previous {
+            store.set(name, value);
+        } else {
+            store.delete(name);
+        }
+        return Err(err.to_string());
     }
     Ok(())
 }
 
-// Register global shortcuts
-pub fn initialize_shortcut_handler(shortcut: &str) -> Result<(), String> {
-    let app_handle = APP.get().unwrap();
-    match shortcut {
-        "shortcut_text_selection" => {
-            register_global_shortcut(app_handle, "shortcut_text_selection", handle_text_selection_shortcut, "")?
+pub fn initialize_default_shortcuts() {
+    for (name, default, _) in BINDINGS {
+        if get_config_value(name).and_then(|v| v.as_str().map(|s| !s.trim().is_empty()))
+            != Some(true)
+        {
+            if let Err(err) = save(name, default) {
+                warn!("无法保存默认快捷键 {name}: {err}");
+            }
         }
-        "shortcut_screenshot_ocr" => {
-            register_global_shortcut(app_handle, "shortcut_screenshot_ocr", handle_screenshot_ocr_shortcut, "")?
+    }
+}
+
+fn replace(
+    previous: Option<Shortcut>,
+    next: Shortcut,
+    register: impl Fn(Shortcut) -> Result<(), String>,
+    unregister: impl Fn(Shortcut) -> Result<(), String>,
+    persist: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if previous == Some(next) {
+        return Ok(());
+    }
+    // Keep the working binding in place through validation and registration.
+    register(next)?;
+    if let Some(old) = previous {
+        if let Err(err) = unregister(old) {
+            let _ = unregister(next);
+            return Err(err);
         }
-        "all" => {
-            register_global_shortcut(app_handle, "shortcut_text_selection", handle_text_selection_shortcut, "")?;
-            register_global_shortcut(app_handle, "shortcut_screenshot_ocr", handle_screenshot_ocr_shortcut, "")?;
-            register_global_shortcut(app_handle, "shortcut_app_activation", handle_app_activation_shortcut, "")?;
+    }
+    if let Err(err) = persist() {
+        let _ = unregister(next);
+        if let Some(old) = previous {
+            register(old).map_err(|restore| format!("{err}；恢复原快捷键失败 {restore}"))?;
         }
-        _ => {}
+        return Err(err);
     }
     Ok(())
+}
+
+fn apply(name: &str, key: &str, persist: bool) -> Result<(), String> {
+    let &(name, _, handler) = BINDINGS.iter().find(|b| b.0 == name).ok_or("未知快捷键")?;
+    let next = key.trim().parse::<Shortcut>().map_err(|_| "无效的快捷键")?;
+    let manager = APP.get().unwrap().global_shortcut();
+    let mut active = ACTIVE.lock().map_err(|_| "无法读取快捷键状态")?;
+    replace(
+        active.get(name).copied(),
+        next,
+        |key| {
+            if manager.is_registered(key) {
+                return Err("该快捷键已被注册".into());
+            }
+            manager.on_shortcut(key, handler).map_err(|e| e.to_string())
+        },
+        |key| manager.unregister(key).map_err(|e| e.to_string()),
+        || {
+            if persist {
+                save(name, key.trim())
+            } else {
+                Ok(())
+            }
+        },
+    )?;
+    active.insert(name, next);
+    Ok(())
+}
+
+fn for_bindings(
+    shortcut: &str,
+    mut init: impl FnMut(&str, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut errors = Vec::new();
+    for (name, default, _) in BINDINGS {
+        if shortcut == "all" || shortcut == name {
+            if let Err(err) = init(name, default) {
+                errors.push(format!("{name}: {err}"));
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join(", "))
+    }
+}
+
+pub fn initialize_shortcut_handler(shortcut: &str) -> Result<(), String> {
+    for_bindings(shortcut, |name, default| {
+        let config = get_config_value(name);
+        let key = config.as_ref().and_then(|v| v.as_str()).unwrap_or(default);
+        apply(name, key, false)
+    })
 }
 
 #[tauri::command]
 pub fn update_shortcut_from_frontend(name: &str, shortcut: &str) -> Result<(), String> {
-    let app_handle = APP.get().unwrap();
-    match name {
-        "shortcut_text_selection" => {
-            register_global_shortcut(app_handle, "shortcut_text_selection", handle_text_selection_shortcut, shortcut)?
-        }
-        "shortcut_screenshot_ocr" => {
-            register_global_shortcut(app_handle, "shortcut_screenshot_ocr", handle_screenshot_ocr_shortcut, shortcut)?
-        }
-        "shortcut_app_activation" => {
-            register_global_shortcut(app_handle, "shortcut_app_activation", handle_app_activation_shortcut, shortcut)?
-        }
-        _ => {}
-    }
-    Ok(())
+    apply(name, shortcut, true)
 }
 
-// 初始化快捷键设置，如果为空则设置默认值
-pub fn initialize_default_shortcuts() {
-    // 初始化选择文本快捷键
-    match get_config_value("shortcut_text_selection") {
-        Some(v) => {
-            if v.as_str().map_or(true, |s: &str| s.is_empty()) {
-                info!("初始化选择文本快捷键为 Option+E");
-                set_config_value("shortcut_text_selection", "Option+E");
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn startup_continues_after_conflict() {
+        let mut attempted = vec![];
+        let result = for_bindings("all", |name, default| {
+            attempted.push(name.to_owned());
+            assert!(default.parse::<Shortcut>().is_ok());
+            if attempted.len() == 1 {
+                Err("conflict".into())
+            } else {
+                Ok(())
             }
-        },
-        None => {
-            info!("设置选择文本快捷键默认值为 Option+E");
-            set_config_value("shortcut_text_selection", "Option+E");
-        }
-    }
-    
-    // 初始化截屏快捷键
-    match get_config_value("shortcut_screenshot_ocr") {
-        Some(v) => {
-            if v.as_str().map_or(true, |s| s.is_empty()) {
-                info!("初始化截屏快捷键为 Option+W");
-                set_config_value("shortcut_screenshot_ocr", "Option+W");
-            }
-        },
-        None => {
-            info!("设置截屏快捷键默认值为 Option+W");
-            set_config_value("shortcut_screenshot_ocr", "Option+W");
-        }
+        });
+        assert!(result.is_err());
+        assert_eq!(
+            attempted,
+            [
+                "shortcut_text_selection",
+                "shortcut_screenshot_ocr",
+                "shortcut_app_activation"
+            ]
+        );
     }
 
-    match get_config_value("shortcut_app_activation") {
-        Some(v) => {
-            if v.as_str().map_or(true, |s| s.is_empty()) {
-                info!("初始化调用随问快捷键为 Option+Q");
-                set_config_value("shortcut_app_activation", "Option+Q");
+    #[test]
+    fn conflict_and_save_failure_preserve_old_binding() {
+        let old = "Option+E".parse::<Shortcut>().unwrap();
+        let conflict = "Option+W".parse::<Shortcut>().unwrap();
+        let next = "Option+T".parse::<Shortcut>().unwrap();
+        let keys = RefCell::new(vec![old, conflict]);
+        let add = |k| {
+            if keys.borrow().contains(&k) {
+                return Err("conflict".into());
             }
-        },
-        None => {
-            info!("设置调用随问快捷键默认值为 Option+Q");
-            set_config_value("shortcut_app_activation", "Option+Q");
-        }
+            keys.borrow_mut().push(k);
+            Ok(())
+        };
+        let remove = |k| {
+            keys.borrow_mut().retain(|&v| v != k);
+            Ok(())
+        };
+        assert!(replace(Some(old), conflict, add, remove, || panic!()).is_err());
+        assert_eq!(*keys.borrow(), [old, conflict]);
+        assert!(replace(Some(old), next, add, remove, || Err("I/O".into())).is_err());
+        assert_eq!(*keys.borrow(), [conflict, old]);
+        replace(Some(old), next, add, remove, || Ok(())).unwrap();
+        assert_eq!(*keys.borrow(), [conflict, next]);
+        replace(Some(next), next, add, remove, || panic!()).unwrap();
     }
-    
 }

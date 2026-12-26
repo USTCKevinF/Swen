@@ -71,22 +71,59 @@ pub fn cut_image(left: u32, top: u32, width: u32, height: u32, app_handle: tauri
     }
 }
 
-pub fn system_screenshot() -> Result<(), String> {
+// The interactive shortcut owns its capture through recognition, including
+// cancellation, OCR process errors and results superseded by a newer shortcut.
+pub struct Capture(pub std::path::PathBuf);
+
+impl Capture {
+    fn new(dir: &std::path::Path) -> Self {
+        Self(dir.join(format!("Swen-{}.png", uuid::Uuid::new_v4())))
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub fn system_screenshot() -> Result<Capture, String> {
     let app_handle = APP.get().unwrap();
-    let cache_dir = cache_dir().expect("无法获取缓存目录");
-    let app_cache_dir = cache_dir.join(&app_handle.config().identifier);
+    let app_cache_dir = cache_dir()
+        .ok_or("无法获取缓存目录")?
+        .join(&app_handle.config().identifier);
     std::fs::create_dir_all(&app_cache_dir).map_err(|err| err.to_string())?;
-    let screenshot_path = app_cache_dir.join("Swen_screenshot.png");
-    // 删除旧截图文件（如果存在）
-    let _ = std::fs::remove_file(&screenshot_path);
-    std::process::Command::new("screencapture")
+    let capture = Capture::new(&app_cache_dir);
+    let status = std::process::Command::new("screencapture")
         .arg("-i")
-        .arg(screenshot_path.to_str().unwrap())
-        .output()
+        .arg(&capture.0)
+        .status()
         .map_err(|e| e.to_string())?;
 
-    if !screenshot_path.is_file() {
+    if !status.success() || !capture.0.is_file() {
         return Err("已取消截图".into());
     }
-    Ok(())
+    Ok(capture)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_capture_files_are_independent_and_cleaned_up() {
+        let dir = std::env::temp_dir();
+        let first = Capture::new(&dir);
+        let second = Capture::new(&dir);
+        let path = first.0.clone();
+        assert_ne!(path, second.0);
+        std::fs::write(&path, b"synthetic").unwrap();
+        std::fs::write(&second.0, b"second").unwrap();
+        drop(first);
+        assert!(!path.exists());
+        assert_eq!(std::fs::read(&second.0).unwrap(), b"second");
+        let path = second.0.clone();
+        drop(second);
+        assert!(!path.exists());
+    }
 }

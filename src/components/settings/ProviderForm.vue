@@ -3,12 +3,12 @@ import {ref,computed,onUnmounted,watch} from 'vue'
 import {useI18n} from 'vue-i18n'
 import {ElMessageBox} from 'element-plus'
 import {ArrowLeft,ArrowRight,Lock,Refresh,View,Hide} from '@element-plus/icons-vue'
-import {clone,display,root,selectedModels,providerName,type Provider} from '../../utils/platforms'
+import {clone,composing,display,root,selectedModels,providerName,type Provider} from '../../utils/platforms'
 import {configFor,request} from '../../utils/chat'
 import ModelCatalog from './ModelCatalog.vue'
 import BrandMark from './BrandMark.vue'
 const props=defineProps<{provider:Provider,active:string,busy:boolean,isNew:boolean}>()
-const emit=defineEmits<{back:[],save:[p:Provider,key:string,activate:string|null,empty:boolean],remove:[]}>()
+const emit=defineEmits<{back:[],save:[p:Provider,key:string,activate:string|null,empty:boolean],remove:[deactivate:boolean]}>()
 const {locale,t}=useI18n()
 const en=computed(()=>locale.value==='en')
 const say=(zh:string,english:string)=>en.value?english:zh
@@ -24,7 +24,9 @@ const testInput=ref(t('settings.model.testInput'))
 const result=ref('')
 const failed=ref(false)
 const testRunning=ref(false)
-const saved=computed(()=>!!p.value.auth&&p.value.auth!=='anonymous'&&root(p.value.url)===root(props.provider.url))
+const changedAddress=computed(()=>root(p.value.url)!==root(props.provider.url))
+const mustActivate=computed(()=>!!props.active&&changedAddress.value)
+const saved=computed(()=>!!p.value.auth&&p.value.auth!=='anonymous'&&!changedAddress.value)
 const models=computed(()=>selectedModels(p.value))
 const ready=computed(()=>!!p.value.name.trim()&&!!root(p.value.url)&&((saved.value&&!editing.value)||!!secret.value.trim()||empty.value))
 const canUse=computed(()=>ready.value&&p.value.selected.includes(chosen.value))
@@ -41,17 +43,24 @@ function ensureSelected(){if(!p.value.selected.includes(chosen.value))chosen.val
 ensureSelected()
 watch(()=>root(p.value.url),(url,old)=>{
   if(url===old)return
-  secret.value='';empty.value=false;reveal.value=false
-  p.value.fetched=0
-  if(url!==root(props.provider.url)){p.value.auth='';p.value.extras='';editing.value=true}
-  else {p.value.auth=props.provider.auth;editing.value=!saved.value;empty.value=p.value.auth==='anonymous'}
+  secret.value='';reveal.value=false
+  // Credentials, model IDs and model preferences belong to a specific endpoint.
+  const original=url===root(props.provider.url)?props.provider:null
+  Object.assign(p.value,{
+    auth:original?.auth||'',extras:original?.extras||'',fetched:original?.fetched||0,
+    models:original?clone(original.models):[],selected:original?[...original.selected]:[],last:original?.last||''
+  })
+  chosen.value=original?(props.active||original.last):''
+  ensureSelected()
+  editing.value=!saved.value
+  empty.value=p.value.auth==='anonymous'
 },{flush:'sync'})
 watch([chosen,secret,()=>p.value.url,()=>p.value.format,empty,testInput],()=>result.value='')
 function onCatalog(next:Provider){
  p.value=next;ensureSelected();catalog.value=false;result.value=''
 }
 function save(use:boolean){
- if(!ready.value||(use&&!canUse.value))return
+ if(!ready.value||(use?!canUse.value:mustActivate.value))return
  const next=clone(p.value)
  next.last=chosen.value
  emit('save',next,empty.value?'':secret.value.trim(),use?chosen.value:null,empty.value)
@@ -70,20 +79,24 @@ async function testConnection(){
 }
 async function remove(){
  try{
-   await ElMessageBox.confirm(say('将移除此平台保存的密钥。其他平台不受影响。','This removes the saved key for this provider. Other providers are unaffected.'),
+   const deactivate=!!props.active
+   const what=custom?say('将删除该平台、已选模型和保存的密钥。','This deletes the provider, its selected models and saved key. '):
+     say('将清除该平台保存的密钥，保留已选模型。','This removes the saved key but keeps your model list. ')
+   const warning=deactivate?say('当前模型将停用，重新选择模型后才能提问。','You will need to select a model before asking again.'):''
+   await ElMessageBox.confirm(what+warning,
      custom?say('删除平台','Remove provider'):say('清除密钥','Remove key'),
      {confirmButtonText:say('确认','Confirm'),cancelButtonText:say('取消','Cancel'),type:'warning'})
-   emit('remove')
+   emit('remove',deactivate)
  }catch{/* dismissed */}
 }
 onUnmounted(()=>{test?.cancel();secret.value=''})
 </script>
 <template>
- <ModelCatalog v-if="catalog" :provider="p" :secret="secret" :active="active" :busy="busy" editing @save="onCatalog" @back="catalog=false"/>
+ <ModelCatalog v-if="catalog" :provider="p" :secret="secret" :active="changedAddress?'':active" :busy="busy" editing @save="onCatalog" @back="catalog=false"/>
  <div v-else class="editor-page">
   <div class="topline">
     <button class="text-btn" :disabled="busy" @click="emit('back')"><el-icon><ArrowLeft/></el-icon>{{t('settings.model.title')}}</button>
-    <button v-if="!isNew&&!active&&(custom||p.auth)" class="subtle-delete" :disabled="disabled" @click="remove">{{custom?say('删除平台','Remove provider'):say('清除密钥','Remove key')}}</button>
+    <button v-if="!isNew&&(custom||provider.auth)" class="subtle-delete" :disabled="disabled" @click="remove">{{custom?say('删除平台','Remove provider'):say('清除密钥','Remove key')}}</button>
   </div>
   <div class="surface editor">
    <div class="heading-line">
@@ -96,6 +109,7 @@ onUnmounted(()=>{test?.cancel();secret.value=''})
      <input class="input" id="p-url" v-model="p.url" spellcheck="false" :readonly="!custom&&p.kind!=='ali'" @blur="completeAli" :placeholder="p.kind==='ali'?say('北京业务空间 ID 或完整 Base URL','Beijing workspace ID or full URL'):'https://example.com/v1'" autocomplete="off"/>
     </div>
     <div v-if="p.kind==='ali'" class="subnote">{{say('北京地域可填业务空间 ID，其他地域请填完整兼容地址。','Use a Beijing workspace ID or your regional OpenAI compatible URL.')}}</div>
+    <div v-if="changedAddress&&!isNew" class="subnote">{{say('地址已更改，请重新设置密钥并选择模型。','Address changed. Set up the key and select models again.')}}</div>
     <div v-if="custom" class="line"><label for="p-protocol">{{say('思考协议','Reasoning')}}</label>
      <select v-model="p.format" class="input" id="p-protocol">
       <option value="generic">{{say('通用 · 跟随平台默认','Generic · Provider default')}}</option>
@@ -129,14 +143,14 @@ onUnmounted(()=>{test?.cancel();secret.value=''})
      <select v-model="chosen" class="input" id="use-model"><option v-for="m in models" :key="m.id" :value="m.id">{{display(m)}}</option></select>
     </div>
     <div v-else class="subnote">{{say('请先在「管理模型」中勾选模型，或手动添加 ID。','Choose models or enter an ID in Manage models.')}}</div>
-    <div class="line"><label for="p-test">{{say('测试消息','Test prompt')}}</label><input class="input" v-model="testInput" id="p-test" @keydown.enter="testConnection"/></div>
+    <div class="line"><label for="p-test">{{say('测试消息','Test prompt')}}</label><input class="input" v-model="testInput" id="p-test" @keydown.enter="!composing($event)&&testConnection()"/></div>
    </fieldset>
    <div v-if="result" class="test-output" :class="{failed}" role="status">{{result}}</div>
   </div>
   <div class="actions">
    <button class="action" :disabled="disabled||!canUse||!testInput.trim()" data-testid="test" @click="testConnection"><el-icon v-if="testRunning" class="is-loading"><Refresh/></el-icon>{{say('测试连接','Test')}}</button>
    <span class="grow"></span>
-   <button class="action" :disabled="disabled||!ready" data-testid="save-only" @click="save(false)">{{say('仅保存','Save')}}</button>
+   <button class="action" :disabled="disabled||!ready||mustActivate" data-testid="save-only" @click="save(false)">{{say('仅保存','Save')}}</button>
    <button class="action primary" data-testid="save-use" :disabled="disabled||!canUse" @click="save(true)">{{say('保存并使用','Save & use')}}</button>
   </div>
  </div>

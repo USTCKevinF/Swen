@@ -1,7 +1,7 @@
 use crate::APP;
 use dirs::config_dir;
 use log::info;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -47,11 +47,4 @@ pub fn get_config_value(key: &str) -> Option<Value> {
         Some(value) => Some(value.clone()),
         None => None,
     }
-}
-
-pub fn set_config_value<T: serde::ser::Serialize>(key: &str, value: T) {
-    let state = APP.get().unwrap().state::<StoreWrapper>();
-    let store = state.0.lock().unwrap();
-    store.set(key.to_string(), json!(value));
-    store.save().unwrap();
 }

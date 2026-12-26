@@ -52,7 +52,7 @@ pub fn run() {
             // Register Global Shortcut
             match initialize_shortcut_handler("all") {
                 Ok(()) => {}
-                Err(e) => info!("Failed to register global shortcut: {}", e),
+                Err(e) => log::warn!("Failed to register global shortcut: {}", e),
             }
             windows::preload_home(app.handle())?;
             // Check First Run
@@ -65,6 +65,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             profiles::load_profiles,
+            profiles::load_active_profile,
+            profiles::update_model_preferences,
             profiles::save_provider,
             profiles::remove_provider,
             profiles::switch_model,

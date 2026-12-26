@@ -1,6 +1,6 @@
 [package]
 name = "Swen"
-version = "1.2.0"
+version = "1.2.1"
 description = "A Tauri App"
 authors = ["Wenjun Feng"]
 edition = "2021"
