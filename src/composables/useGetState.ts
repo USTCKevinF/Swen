@@ -12,5 +12,5 @@ export function useGetState(initialValue: any) {
     state.value = newValue
   }
   
-  return [state, setState, getState]
+  return [state, setState, getState] as const
 }

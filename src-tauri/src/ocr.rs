@@ -21,15 +21,6 @@ pub fn system_ocr(app_handle: tauri::AppHandle, lang: &str) -> Result<String, St
     let bin_path = resource_dir.join(format!("resources/ocr-{arch}-apple-darwin"));
 
     info!("OCR 二进制文件路径: {:?}", bin_path);
-    match std::process::Command::new("chmod")
-        .arg("+x")
-        .arg(bin_path.to_str().unwrap())
-        .output()
-    {
-        Ok(_) => {}
-        Err(e) => return Err(e.to_string()),
-    }
-    info!("OCR 命令: {:?}", bin_path);
     let output = match std::process::Command::new(bin_path)
         .arg(app_cache_dir_path.to_str().unwrap())
         .arg(lang)
@@ -38,7 +29,7 @@ pub fn system_ocr(app_handle: tauri::AppHandle, lang: &str) -> Result<String, St
         Ok(v) => v,
         Err(e) => return Err(e.to_string()),
     };
-    info!("OCR 输出: {:?}", output);
+    let _ = std::fs::remove_file(&app_cache_dir_path);
     if output.status.success() {
         let content = String::from_utf8(output.stdout).unwrap_or_default();
         Ok(content)

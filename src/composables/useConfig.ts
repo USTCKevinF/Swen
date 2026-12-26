@@ -1,10 +1,9 @@
-// @ts-ignore - Vue import compatibility
+// @ts-ignore 忽略Vue导入错误
 import { onMounted, onUnmounted, ref } from 'vue'
 import { emit, listen } from '@tauri-apps/api/event'
 import { store } from '../utils/store'
 import { useGetState } from './useGetState'
 import { debounce } from '../utils/debounce'
-import { logger } from '../utils/logger'
 
 export function useConfig(key: string, defaultValue: any, options = { sync: true }) {
   const [property, setPropertyState, getProperty] = useGetState(null)
@@ -15,7 +14,7 @@ export function useConfig(key: string, defaultValue: any, options = { sync: true
   const syncToStore = debounce(async (value: any) => {
     try {
       if (!store) {
-        logger.error('Store is not initialized');
+        console.error('Store is not initialized')
         return
       }
       await store.set(key, value)
@@ -23,9 +22,8 @@ export function useConfig(key: string, defaultValue: any, options = { sync: true
       // 发送事件通知其他组件
       const eventKey = key.replaceAll('.', '_').replaceAll('@', ':')
       await emit(`${eventKey}_changed`, value)
-      logger.debug('Synced to store', { key, value });
     } catch (err) {
-      logger.error('Failed to sync to store', err);
+      console.error('Failed to sync to store:', err)
     }
   }, 300)
 
@@ -34,28 +32,25 @@ export function useConfig(key: string, defaultValue: any, options = { sync: true
     if (value !== null) {
       setPropertyState(value)
       isLoaded.value = true
-      logger.debug('Synced state from external value', { key, value });
     } else {
       try {
         if (!store) {
-          logger.error('Store is not initialized');
+          console.error('Store is not initialized')
           setPropertyState(defaultValue)
           isLoaded.value = true
           return
         }
         const storeValue = await store.get(key)
         if (storeValue === null || storeValue === undefined) {
-          logger.debug('Using default value for key', { key, defaultValue });
           setPropertyState(defaultValue)
           await store.set(key, defaultValue)
           await store.save()
         } else {
-          logger.debug('Loaded value from store', { key, storeValue });
           setPropertyState(storeValue)
         }
         isLoaded.value = true
       } catch (err) {
-        logger.error('Failed to sync from store', err);
+        console.error('Failed to sync from store:', err)
       }
     }
   }
@@ -69,18 +64,20 @@ export function useConfig(key: string, defaultValue: any, options = { sync: true
     }
   }
 
-  // 生命周期钩子
+  let disposed = false
+  let unlisten: (() => void) | undefined
   onMounted(async () => {
     await syncToState(null)
+    if (disposed) return
     const eventKey = key.replaceAll('.', '_').replaceAll('@', ':')
-    const unlisten = await listen(`${eventKey}_changed`, (event: any) => {
+    unlisten = await listen(`${eventKey}_changed`, (event: any) => {
       syncToState(event.payload)
     })
-
-    // 清理事件监听
-    onUnmounted(() => {
-      unlisten()
-    })
+    if (disposed) unlisten()
+  })
+  onUnmounted(() => {
+    disposed = true
+    unlisten?.()
   })
 
   return {
@@ -95,7 +92,7 @@ export function useConfig(key: string, defaultValue: any, options = { sync: true
 export const deleteKey = async (key: string) => {
   try {
     if (!store) {
-      logger.error('Store is not initialized');
+      console.error('Store is not initialized')
       return
     }
     const hasKey = await store.has(key)
@@ -104,7 +101,7 @@ export const deleteKey = async (key: string) => {
       await store.save()
     }
   } catch (err) {
-    logger.error('Failed to delete key', err);
+    console.error('Failed to delete key:', err)
   }
 }
 

@@ -1,217 +1,61 @@
 <div align="center">
-  <img src="./public/logo/logo.png" alt="Swen Logo" width="150"/>
-  
-  # Swen
-  
-  ### A Cross-Platform Desktop Assistant for Instant and Personalized LLM Interaction
-  
-  [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-  [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey.svg)]()
-  [![Tauri](https://img.shields.io/badge/Tauri-2.0-orange.svg)](https://tauri.app/)
-  
-  English | [简体中文](README.md)
-  
+  <img src="./public/logo/logo.png" alt="Swen" width="100"/>
+  <h1>随问 · Swen</h1>
+
+  [简体中文](README.md) · [English](README_EN.md)
 </div>
 
----
+Swen is a macOS menu bar app for quick questions. Select a sentence in a paper or capture text from an image to ask about it. Answers stream into a small window with Markdown, code and math support.
 
-## ✨ Introduction
+| Shortcut | Action |
+| --- | --- |
+| ⌥ Q | Open the chat window |
+| ⌥ E | Explain selected text |
+| ⌥ W | Capture a region and ask about the text recognized locally |
 
-**Swen** is a cross-platform desktop intelligent assistant designed to seamlessly integrate the powerful capabilities of Large Language Models (LLMs) into your daily workflow. No more frequent app switching, no more manual copy-pasting—simply select any text and press a shortcut key to receive instant, personalized AI assistance.
+Change these shortcuts in Settings. macOS may request Accessibility and Screen Recording permissions for selection and capture.
 
-### 💡 Core Philosophy
+## Choose models
 
-Traditional LLM usage requires users to constantly switch applications, copy text, and manually craft prompts. These repetitive operations not only disrupt cognitive flow but also significantly reduce learning and work efficiency. Swen embeds LLM capabilities directly into your operating system environment, making AI assistance **continuous, intelligent, and seamless**.
+1. In Model Settings, configure OpenRouter, DeepSeek, Alibaba Cloud or a custom OpenAI-compatible service. Each provider has its own key.
+2. Open the provider's model list. Search by name or ID, check the models you use, then reorder and save your selection. You can also add an ID manually.
+3. Use the menu bar or the switcher in Settings. Refreshing the catalog preserves your choices. Switching models starts a fresh conversation.
 
----
+<img src="doc/screenshots/providers.png" width="49%" alt="Provider settings"/> <img src="doc/screenshots/switcher.png" width="49%" alt="Selected models by provider"/>
 
-## 🎯 Key Features
+The screenshots show sample settings. Reasoning and context preferences are saved per model and provider. Models that require reasoning keep it enabled. Custom providers use generic parameters unless you select a reasoning protocol.
 
-### 1️⃣ Seamless Interaction
-- **One-Key Invocation**: Select text + shortcut key = instant AI response
-- **No Context Switching**: Use directly within your current application without interrupting workflow
-- **Cross-Platform**: Unified experience on Windows and macOS
+Set the Base URL to the API root such as `https://example.com/v1`. Swen appends `/chat/completions` and can fetch the catalog from `/models`. Use HTTPS for remote providers. Testing a connection can incur charges.
 
-### 2️⃣ Intelligent Input Capture
-- **Text Selection Mode**: Directly select text in any editable area
-- **OCR Recognition Mode**: Automatically switches to OCR for PDFs, images, and scanned documents
-- **Smart Mode Switching**: System automatically determines the appropriate mode
+## Data and network access
 
-### 3️⃣ Automatic Intent Recognition
-Automatically identifies user intent based on context, no prompt engineering required:
-- 📝 **Summarization**: Auto-generates summaries for long texts
-- 🌐 **Translation**: Instant translation of foreign terms
-- 💡 **Explanation**: In-depth explanation of technical concepts
+- New keys go into macOS Keychain. Swen migrates existing single-provider settings. If Keychain is unavailable, Swen displays a warning and continues using the old configuration until you save the key again.
+- Settings and SQLite history stay on your Mac. Swen sends questions, selected or recognized text and the configured conversation context to your selected provider.
+- The Rust backend streams responses over pooled connections. When using OpenRouter, focusing the window may trigger a warm-up request without a key or prompt.
+- Swen uses Tauri 2 with Vue 3 and TypeScript.
 
-### 4️⃣ Personalized Knowledge Engine
-Continuously learns your preferences to provide tailored responses:
-- **Domain Interest**: Adjusts explanations based on your professional background
-- **Knowledge Level**: Adapts explanation depth automatically
-- **Language Preference**: Maintains consistent terminology and output language
-- **Response Style**: Concise, detailed, or example-driven—adapts to your style
+## Build on macOS
 
-### 5️⃣ Rich Text Rendering
-- Markdown format support
-- Code syntax highlighting
-- Mathematical formula rendering
-- Mermaid diagram generation
+Install Node.js 22 or later, stable Rust and Xcode Command Line Tools. This version was tested on Apple Silicon. Quit any running copy first because development and installed builds share the same app identifier.
 
----
-
-## 🏗️ System Architecture
-
-<div align="center">
-  <img src="./public/main/system_workflow.png" alt="System Workflow" width="100%"/>
-  <p><i>Swen System Architecture</i></p>
-</div>
-
-### Core Modules
-
-1. **Input Acquisition Module**
-   - System-level text selection capture
-   - OCR text recognition
-
-2. **Intent Recognition & Personalization Engine**
-   - Automatic intent analysis (Translation/Explanation/Summarization)
-   - User profile maintenance and updates
-   - Personalized response generation
-
-3. **Generate & Render**
-   - Markdown rich text rendering
-   - Code block syntax highlighting
-   - Mathematical formulas and diagram support
-
----
-
-## 🚀 Usage Guide
-
-<div align="center">
-  <img src="./public/main/user_workflow.png" alt="User Workflow" width="100%"/>
-  <p><i>User Workflow Diagram</i></p>
-</div>
-
-### Quick Start
-
-1. **Configure API**
-   - Set up your LLM API on first launch (supports OpenAI, Claude, etc.)
-   - Configure your shortcut key (default: `Ctrl/Cmd + Shift + A`)
-
-2. **Text Selection Mode**
-   ```
-   Select any text → Press shortcut → Get AI response
-   ```
-   Use cases: Web pages, documents, code editors, and any selectable text
-
-3. **OCR Recognition Mode**
-   ```
-   Press shortcut → Draw selection area on screen → Auto-recognize text and respond
-   ```
-   Use cases: PDFs, images, scanned documents, and non-selectable content
-
-4. **Continuous Conversation**
-   - Continue asking questions in the popup window
-   - Multi-turn dialogue with context preservation
-
-### Usage Examples
-
-#### Scenario 1: Technical Documentation Learning
-```
-Select "KL divergence" → Press shortcut
-```
-Swen automatically recognizes **Explanation** intent and provides targeted explanation based on your background (e.g., machine learning), including mathematical definitions and code implementation.
-
-#### Scenario 2: Foreign Language Reading
-```
-Select "Taylor polynomials" → Press shortcut
-```
-If your language is set to Chinese, Swen automatically recognizes **Translation** intent and provides translation with a brief explanation.
-
-#### Scenario 3: Long Text Summarization
-```
-Select a long paper abstract → Press shortcut
-```
-Swen automatically recognizes **Summarization** intent, extracts key points, and generates a concise summary.
-
----
-
-## 📦 Installation
-
-### Install from Release (Recommended)
-
-1. Visit the [Releases](https://github.com/yourusername/swen/releases) page
-2. Download the installer for your platform:
-   - **Windows**: `Swen-setup.exe`
-   - **macOS**: `Swen.dmg`
-3. Run the installer and follow the prompts
-
-### Build from Source
-
-```bash
-# Clone repository
-git clone https://github.com/yourusername/swen.git
-cd swen
-
-# Install dependencies
-npm install
-
-# Run in development mode
+```sh
+git clone https://github.com/USTCKevinF/Swen.git
+cd Swen
+npm ci
 npm run tauri dev
-
-# Build production version
-npm run tauri build
 ```
 
----
+Run `bash tools/build-local.sh` for a locally signed app. The script prints the bundle location. No Apple distribution certificate is needed for local builds.
 
-## 🛠️ Tech Stack
+### Tests
 
-- **Framework**: [Tauri 2.0](https://tauri.app/) - Lightweight cross-platform desktop framework
-- **Backend**: [Rust](https://www.rust-lang.org/) - High-performance system-level operations
-- **Frontend**: [Vue 3](https://vuejs.org/) + [TypeScript](https://www.typescriptlang.org/)
-- **Database**: SQLite - Local storage for configuration and history
-- **OCR Engine**: Embedded OCR model
-- **UI Components**: Markdown, code highlighting, mathematical formulas, Mermaid diagrams
+Generate frontend assets with `npm run build` first.
 
----
-
-## 🔒 Privacy & Security
-
-- ✅ All user profile data **encrypted and stored locally**
-- ✅ No personal data uploaded to third-party servers
-- ✅ API keys securely stored locally
-- ✅ History can be cleared at any time
-
----
-
-## 📖 Configuration
-
-### API Configuration
-Supports mainstream LLM providers:
-- OpenAI (GPT-3.5, GPT-4)
-- Anthropic (Claude)
-- Other OpenAI API-compatible services
-
-### Shortcut Key Settings
-Customize shortcut key combinations in settings.
-
-### Personalization Options
-- Language preference
-- Response detail level
-- Default intent recognition behavior
-
----
-
-## 🗺️ Roadmap
-
-- [x] Basic text selection capture
-- [x] OCR recognition mode
-- [x] Automatic intent recognition
-- [x] Personalization engine
-- [x] Cross-platform support (Windows, macOS)
-- [ ] Linux support
-- [ ] Multi-language interface
-- [ ] Plugin system
-- [ ] Local model support
+```sh
+node --test tests/*.test.mjs
+node tests/ui-baseline.mjs
+(cd src-tauri && cargo test --locked --release --features custom-protocol --lib)
+```
 
 ---
 
@@ -229,7 +73,7 @@ Contributions are welcome! Please feel free to submit code, report issues, or su
 
 ## 📄 License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+This project is licensed under the MIT License.
 
 ---
 
@@ -251,10 +95,9 @@ Thanks to all developers who contribute to the open-source community, and the fo
 ---
 
 <div align="center">
-  
-  **If you find Swen helpful, please consider giving it a Star ⭐!**
-  
-  Made with ❤️ by Wenjun Feng
-  
-</div>
 
+  **If you find Swen helpful, please consider giving it a Star ⭐!**
+
+  Made with ❤️ by Wenjun Feng
+
+</div>
