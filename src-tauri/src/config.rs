@@ -11,17 +11,24 @@ use tauri_plugin_store::StoreExt;
 
 pub struct StoreWrapper(pub Mutex<Arc<Store<Wry>>>);
 
-#[tauri::command]
-pub fn reload_store() {
-    let state = APP.get().unwrap().state::<StoreWrapper>();
-    let store = state.0.lock().unwrap();
-    store.reload().unwrap();
-}
+pub const ORIGIN: &str = "https://openrouter.ai/api/v1";
 
 pub fn init_config(app: &mut tauri::App) {
     let config_path = get_config_path(app);
     info!("Load config from: {:?}", config_path);
     let store = app.handle().store(config_path).unwrap();
+    // Pre-release builds used the hotkey_* keys. Prefer any existing main-branch binding.
+    for (current, old) in [
+        ("shortcut_text_selection", "hotkey_selection_get"),
+        ("shortcut_screenshot_ocr", "hotkey_ocr"),
+        ("shortcut_app_activation", "hotkey_call_swen"),
+    ] {
+        if store.get(current).is_none() {
+            if let Some(value) = store.get(old) {
+                store.set(current, value);
+            }
+        }
+    }
     app.manage(StoreWrapper(Mutex::new(store)));
 }
 
@@ -48,39 +55,3 @@ pub fn set_config_value<T: serde::ser::Serialize>(key: &str, value: T) {
     store.set(key.to_string(), json!(value));
     store.save().unwrap();
 }
-
-pub fn is_first_run() -> bool {
-    let state = APP.get().unwrap().state::<StoreWrapper>();
-    let store = state.0.lock().unwrap();
-    println!("store: {:?}", store.is_empty());
-    if store.is_empty() {
-        return true;
-    }
-    
-    let api_key = store.get("llm.apiKey");
-    let base_url = store.get("llm.baseURL");
-    let model = store.get("llm.model");
-    
-    println!("api_key: {:?}", api_key);
-    println!("base_url: {:?}", base_url);
-    println!("model: {:?}", model);
-    
-    if api_key.is_none() || base_url.is_none() || model.is_none() {
-        return true;
-    }
-    
-    let api_key = api_key.unwrap();
-    let base_url = base_url.unwrap();
-    let model = model.unwrap();
-    
-    if api_key.is_null() || base_url.is_null() || model.is_null() || 
-       api_key.as_str().map_or(true, |s| s.is_empty()) ||
-       base_url.as_str().map_or(true, |s| s.is_empty()) ||
-       model.as_str().map_or(true, |s| s.is_empty())
-    {
-        true
-    } else {
-        false
-    }
-}
-

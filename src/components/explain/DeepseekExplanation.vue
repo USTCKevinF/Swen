@@ -65,254 +65,107 @@
 </template>
 
 <script setup lang="ts">
-// @ts-ignore 忽略Vue导入错误
-import { ref, onMounted, onUnmounted, watch, nextTick } from "vue";
-import { MdPreview } from 'md-editor-v3';
-import 'md-editor-v3/lib/preview.css';
-import 'katex/dist/katex.min.css';
-import { useConfig } from '../../composables/useConfig'
-import { listen } from '@tauri-apps/api/event'
-import { invoke } from '@tauri-apps/api/core';
-import { saveChatHistory } from '../../utils/database';
-import { ElMessage } from 'element-plus';
-import { useI18n } from 'vue-i18n';
-import { logger } from '../../utils/logger';
+import {ref,shallowRef,onUnmounted,nextTick,computed,watch,inject,type ShallowRef} from 'vue'
+import {ElMessage} from 'element-plus'
+import {MdPreview} from 'md-editor-v3'
+import 'md-editor-v3/lib/preview.css'
+import 'katex/dist/katex.min.css'
+import {useI18n} from 'vue-i18n'
+import {context,request,type Config,type Message} from '../../utils/chat'
+import {promptFor} from '../../utils/prompts'
+import {saveChatHistory} from '../../utils/database'
 
-const { t } = useI18n();
-
-const props = defineProps<{
-  messages: Array<{role: string, content: string}>
-}>();
-
-const emit = defineEmits(['update:messages']);
-
-interface ChatMessage {
-  question: string;
-  answer: string;
+const {t}=useI18n()
+const props=defineProps<{messages:Message[]}>()
+const config=inject<ShallowRef<Config|null>>('chat-config')!
+type Row={question:string,answer:string,model:string}
+const chatHistory=ref<Row[]>([])
+const history:Message[]=[]
+const newQuestion=ref('')
+const active=shallowRef<ReturnType<typeof request>|null>(null)
+const isLoading=computed(()=>!!active.value)
+const deepseekResponse=ref('')
+let frame=0
+let pending=''
+function flush(){
+  if(frame)cancelAnimationFrame(frame)
+  frame=0
+  if(pending){deepseekResponse.value+=pending;pending=''}
 }
-
-const chatHistory = ref<ChatMessage[]>([]);
-const newQuestion = ref("");
-const deepseekResponse = ref("");
-const isLoading = ref(false);
-const localMessages = ref<Array<{role: string, content: string}>>([]);
-
-// Dead code removed - scroll container watch logic
-
-// 监听初始messages变化
-watch(() => props.messages, (newMessages: Array<{role: string, content: string}>) => {
-  if (newMessages && newMessages.length > 0) {
-    if (localMessages.value.length < newMessages.length) {
-      localMessages.value = [...newMessages];
-      const userMessage = newMessages.find((msg: {role: string, content: string}) => msg.role === "user");
-      if (userMessage && chatHistory.value.length === 0) {
-        getDeepseekExplanation(userMessage.content);
-      }
-    }
+function reset(){
+  active.value?.cancel()
+  active.value=null
+  flush()
+  const rows=chatHistory.value.filter(r=>r.answer)
+  if(rows.length){
+    const response=rows.map(r=>'Q: '+r.question+'\n\nA: '+r.answer).join('\n\n')
+    void saveChatHistory({content:rows[0].question,response,model:rows[rows.length-1].model,timestamp:new Date().toISOString()})
   }
-}, { immediate: true, deep: true });
-
-// 当前流事件监听取消函数
-let fetchStreamUnlisten: (() => void) | null = null;
-
-const { property: baseURL } = useConfig('llm.baseURL', '')
-const { property: apiKey } = useConfig('llm.apiKey', '')
-const { property: model } = useConfig('llm.model', '')
-const { property: maxContextLength } = useConfig('llm.maxContextLength', 6)
-
-function handleKeyDown(event: KeyboardEvent) {
-  // 检查是否处于输入法组合状态
-  if (event.isComposing || event.keyCode === 229) {
-    // 如果是输入法组合状态，不处理这个回车键
-    return;
-  }
-  // 不是输入法组合状态，可以安全发送消息
-  handleSendQuestion();
+  history.length=0
+  chatHistory.value=[]
+  newQuestion.value=''
+  deepseekResponse.value=''
 }
-
-async function handleSendQuestion() {
-  if (!newQuestion.value.trim() || isLoading.value) return;
-  
-  const question = newQuestion.value.trim();
-  newQuestion.value = "";
-  
-  // 添加用户消息到messages
-  localMessages.value.push({ role: "user", content: question });
-  
-  // 调用API获取回答
-  await getDeepseekExplanation(question);
+function handleKeyDown(e:KeyboardEvent){
+  if(e.isComposing || e.keyCode===229 || isLoading.value || !newQuestion.value.trim())return
+  if(!config.value){ElMessage.info('正在读取设置');return}
+  const text=newQuestion.value.trim()
+  newQuestion.value=''
+  void ask(text,'chat')
 }
-
-async function getDeepseekExplanation(payload: string) {
-  if (fetchStreamUnlisten) {
-    fetchStreamUnlisten();
-    fetchStreamUnlisten = null;
-  }
-  
-  isLoading.value = true;
-  deepseekResponse.value = "";
-  
-  // 添加新的问题到历史记录
-  chatHistory.value.push({
-    question: payload,
-    answer: ""
-  });
-  
+async function ask(text:string,mode:'chat'|'selection'|'summary'){
+  const cfg=config.value
+  if(!cfg || !text)return
+  if(history.length===0)history.push({role:'system',content:promptFor(mode,'zh')})
+  const msg:Message={role:'user',content:text}
+  const messages=context([...history,msg],cfg.maxContextLength,cfg.contextBudget)
+  chatHistory.value.push({question:text,answer:'',model:cfg.model})
+  const row=chatHistory.value[chatHistory.value.length-1]
+  deepseekResponse.value=''
+  const handle=request(cfg,messages,(delta)=>{
+    if(active.value!==handle)return
+    pending+=delta
+    // Render the first received text immediately. Subsequent Markdown updates
+    // are merged once per frame; occluded WebViews can pause animation frames.
+    if((!deepseekResponse.value && pending.trim()) || document.hidden)flush()
+    else if(!frame)frame=requestAnimationFrame(flush)
+  })
+  active.value=handle
   try {
-    const timestampId = Date.now();
-    fetchStreamUnlisten = await listen('fetch-stream-data', (event: any) => {
-      const { message, responseId } = event.payload;  
-      if (!responseId || responseId < timestampId) {
-        return;
-      }
-      if (message && typeof message === 'string') {
-        const messages = message.split('\n\n');
-        messages.forEach(msg => {
-          if (!msg.trim()) return;
-          try {
-            if (msg.includes('[DONE]')) {
-              // Stream completed
-              isLoading.value = false;
-              
-              // 更新最后一条对话的答案
-              if (chatHistory.value.length > 0) {
-                chatHistory.value[chatHistory.value.length - 1].answer = deepseekResponse.value;
-              }
-              
-              // 添加assistant的回复到messages
-              localMessages.value.push({ role: "assistant", content: deepseekResponse.value });
-              emit('update:messages', localMessages.value);
-              
-              if (fetchStreamUnlisten) {
-                fetchStreamUnlisten();
-                fetchStreamUnlisten = null;
-              }
-              return;
-            }
-            const jsonStr = msg.replace(/^data: /, '');
-            const data = JSON.parse(jsonStr);
-
-            const content = data.choices[0]?.delta?.content;
-            if (content) {
-              deepseekResponse.value += content;
-            }
-          } catch (e) {
-            logger.error('Failed to parse message', { error: e, message: msg });
-          }
-        });
-      }
-    });
-    let contextMessages = [];
-    
-    if (localMessages.value.length > maxContextLength.value * 2 + 1) {
-      contextMessages.push(localMessages.value[0]);
-
-      // 根据maxContextLength截取消息
-      const startIdx = localMessages.value.length - (maxContextLength.value * 2 + 1);
-      const messages = localMessages.value.slice(startIdx, startIdx + maxContextLength.value * 2 + 1);
-      contextMessages.push(...messages);
-    }
-    else{
-      contextMessages = localMessages.value;
-    }
-
-    logger.debug('Context messages prepared', { contextCount: contextMessages.length, totalMessages: localMessages.value.length });
-    await invoke('receive_stream', {
-      url: `${baseURL.value}/chat/completions`,
-      authToken: `Bearer ${apiKey.value}`,
-      prompt: JSON.stringify({
-        model: model.value,
-        messages: contextMessages,
-        stream: true
-      }),
-    });
-  } catch (error) {
-    logger.error('Stream processing error', error);
-    deepseekResponse.value = "抱歉，解释生成失败，请稍后重试。";
-    isLoading.value = false;
-    if (fetchStreamUnlisten) {
-      fetchStreamUnlisten();
-      fetchStreamUnlisten = null;
-    }
-  } finally {
-    if (fetchStreamUnlisten) {
-      fetchStreamUnlisten();
-      fetchStreamUnlisten = null;
+    const stats=await handle.result
+    if(active.value!==handle)return
+    flush()
+    row.answer=deepseekResponse.value
+    if(stats.truncated)ElMessage.warning('回答已达到输出上限')
+    history.push(msg,{role:'assistant',content:row.answer})
+  }catch(e){
+    if(active.value!==handle)return
+    flush()
+    row.answer=deepseekResponse.value || (e instanceof Error?e.message:String(e))
+    if(deepseekResponse.value)ElMessage.warning('回答未完整接收')
+  }finally{
+    if(active.value===handle){
+      active.value=null
+      await nextTick()
+      if(!active.value && document.hasFocus())focus()
     }
   }
 }
-
-// 添加清空状态的方法
-const clearState = () => {
-  chatHistory.value = [];
-  newQuestion.value = "";
-  deepseekResponse.value = "";
-  isLoading.value = false;
-  localMessages.value = [];
-};
-
-// 添加取消监听的方法
-const cancelFetchStream = () => {
-  if (fetchStreamUnlisten) {
-    fetchStreamUnlisten();
-    fetchStreamUnlisten = null;
-    isLoading.value = false;
-  }
-};
-
-const saveMultiChatHistory = () => {
-  const initialQuestion = localMessages.value[1].content; // 第一个用户问题
-  const now = new Date();
-    // 构建完整的对话历史
-  let fullResponse = '';
-  for (let i = 1; i < localMessages.value.length; i++) {
-    const msg = localMessages.value[i];
-    if (msg.role === 'user') {
-      fullResponse += 'Q: ' + msg.content + '\n\n';
-    } else if (msg.role === 'assistant') {
-      fullResponse += 'A: ' + msg.content + '\n\n';
-    }
-  }
-  saveChatHistory({
-    content: initialQuestion,
-    response: fullResponse.trim(),
-    model: model.value,
-    timestamp: now.toISOString()
-  });
+watch(()=>props.messages,items=>{
+  const text=items.find(m=>m.role==='user')?.content
+  if(!text)return
+  const count=(text.match(/[a-zA-Z]+|[\u3400-\u9fff]/g)||[]).length
+  void ask(text,count>600?'summary':'selection')
+})
+async function copyAnswer(text:string){
+  try{await navigator.clipboard.writeText(text);ElMessage.success(t('explain.copySuccess'))}
+  catch{ElMessage.error(t('explain.copyFailed'))}
 }
+const copyQuestion=copyAnswer
+function focus(){document.querySelector<HTMLInputElement>('.option-item input')?.focus()}
+defineExpose({reset,focus})
+onUnmounted(reset)
 
-const copyAnswer = async (text: string) => {
-  try {
-    await navigator.clipboard.writeText(text);
-    ElMessage.success(t('explain.copySuccess'));
-  } catch (err) {
-    logger.error('Copy failed', err);
-    ElMessage.error(t('explain.copyFailed'));
-  }
-};
-
-const copyQuestion = async (text: string) => {
-  try {
-    await navigator.clipboard.writeText(text);
-    ElMessage.success(t('explain.copySuccess'));
-  } catch (err) {
-    logger.error('Copy failed', err);
-    ElMessage.error(t('explain.copyFailed'));
-  }
-};
-
-// 暴露方法给父组件
-defineExpose({
-  clearState,
-  saveMultiChatHistory,
-  cancelFetchStream
-});
-
-onUnmounted(() => {
-  if (fetchStreamUnlisten) {
-    fetchStreamUnlisten();
-  }
-});
 </script>
 
 <style scoped>

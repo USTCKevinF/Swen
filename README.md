@@ -1,217 +1,61 @@
 <div align="center">
-  <img src="./public/logo/logo.png" alt="Swen Logo" width="150"/>
-  
-  # 随问（Swen）
-  
-  ### 即时且个性化的大语言模型桌面助手
-  
-  [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-  [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey.svg)]()
-  [![Tauri](https://img.shields.io/badge/Tauri-2.0-orange.svg)](https://tauri.app/)
-  
-  [English](README_EN.md) | 简体中文
-  
+  <img src="./public/logo/logo.png" alt="Swen" width="100"/>
+  <h1>随问 · Swen</h1>
+
+  [简体中文](README.md) · [English](README_EN.md)
 </div>
 
----
+随问是一个 macOS 菜单栏问答工具。读论文时可以选中一句话让模型解释，看图片时可以框选文字提问。回答在浮窗中逐步显示，支持 Markdown、代码和数学公式。
 
-## ✨ 项目简介
+| 默认快捷键 | 用法 |
+| --- | --- |
+| ⌥ Q | 打开问答窗口 |
+| ⌥ E | 解释选中的文字 |
+| ⌥ W | 框选屏幕区域，在本机识别文字后提问 |
 
-随问（**Swen**） 是一款跨平台桌面智能助手，旨在将大语言模型（LLM）的强大能力无缝集成到您的日常工作流程中。无需在应用间频繁切换，无需手动复制粘贴文本，只需选中内容并按下快捷键，Swen 即可为您提供即时、个性化的智能解答。
+在菜单栏的「配置」中可以修改快捷键。划词和截图功能可能需要在 macOS 系统设置中授予辅助功能及屏幕录制权限。
 
-### 💡 核心理念
+## 配置常用模型
 
-传统的 LLM 使用方式需要用户不断切换应用、复制文本、手动编写提示词，这些重复的操作不仅中断了认知流程，也极大降低了学习和工作效率。Swen 通过将 LLM 能力直接嵌入操作系统环境，让 AI 辅助变得**持续、智能且无缝**。
+1. 进入「配置 → 大模型设置」。选择 OpenRouter、DeepSeek 官方或阿里云百炼，也可以添加自定义 OpenAI 兼容平台。每个平台单独保存密钥。
+2. 点击「选择模型」或「已选」，按名称或 ID 搜索并勾选模型。可以手动输入 ID。在「已选」中拖动排序并保存。
+3. 从设置顶部或菜单栏的「切换模型」选择常用模型。刷新平台目录会保留名单和顺序。切换模型后，下一次提问从新上下文开始。
 
----
+<img src="doc/screenshots/providers.png" width="49%" alt="配置服务平台和深度思考"/> <img src="doc/screenshots/switcher.png" width="49%" alt="按平台切换已勾选的模型"/>
 
-## 🎯 核心特性
+图中使用示例配置。各模型的思考开关、可选强度和上下文轮数分别保存。强制思考的模型无法关闭思考。自定义接口默认只发通用参数，需要时可在平台设置中指定思考协议。
 
-### 1️⃣ 无缝交互体验
-- **一键唤起**：选中文本 + 快捷键，即可获得 AI 解答
-- **无需切换**：直接在当前应用中使用，不打断工作流
-- **跨平台支持**：Windows 和 macOS 统一体验
+自定义平台的 Base URL 填到 API 根路径，例如 `https://example.com/v1`。随问自动追加 `/chat/completions`，也可从 `/models` 读取目录。请为远程服务使用 HTTPS。测试连接会发送真实请求，可能计费。
 
-### 2️⃣ 智能输入捕获
-- **文本选择模式**：支持在任意可编辑区域直接选中文本
-- **OCR 识别模式**：针对 PDF、图片、扫描文档等不可选中内容，自动切换到 OCR 模式
-- **双模式智能切换**：系统自动判断，用户无需手动选择
+## 本地数据与网络请求
 
-### 3️⃣ 自动意图识别
-基于使用场景自动识别用户意图，无需编写提示词：
-- 📝 **总结**：长文本自动生成摘要
-- 🌐 **翻译**：外语词汇即时翻译
-- 💡 **解释**：技术术语深度讲解
+- 新密钥保存在 macOS 钥匙串。旧版升级会迁移原有单平台配置。若钥匙串不可用，界面会提示仍在沿用旧配置，恢复访问后重启应用即可重试迁移。
+- 设置保存在本机，聊天历史使用 SQLite。问答会把输入、所选文字或 OCR 结果，以及配置范围内的上下文发送给当前服务商。
+- 聊天使用连接池和流式传输。选用 OpenRouter 时，窗口聚焦可能向其发送不带密钥和问题内容的预热请求。
+- UI 使用 Vue 3 和 TypeScript，Rust 后端通过 Tauri 2 处理快捷键、窗口、模型请求和本地凭据。
 
-### 4️⃣ 个性化知识引擎
-持续学习您的偏好，提供量身定制的回答：
-- **领域兴趣**：根据您的专业背景调整解释角度
-- **知识水平**：自适应调整解释深度
-- **语言偏好**：保持一致的术语和输出语言
-- **回答风格**：简洁、详细或示例驱动，随您而变
+## 在 macOS 上构建
 
-### 5️⃣ 富文本渲染
-- 支持 Markdown 格式
-- 代码高亮显示
-- 数学公式渲染
-- Mermaid 图表生成
+需要 Node.js 22 或更高版本、Rust stable 和 Xcode Command Line Tools。本版在 Apple Silicon Mac 上验证。开发模式与已安装的随问共用应用标识，请先退出正在运行的版本。
 
----
-
-## 🏗️ 系统架构
-
-<div align="center">
-  <img src="./public/main/system_workflow.png" alt="System Workflow" width="100%"/>
-  <p><i>Swen 系统架构流程图</i></p>
-</div>
-
-### 核心模块
-
-1. **输入捕获模块（Input Acquisition）**
-   - 系统级文本选择捕获
-   - OCR 文字识别
-
-2. **意图识别与个性化引擎（Intent Recognition & Personalization）**
-   - 自动意图分析（翻译/解释/总结）
-   - 用户画像维护与更新
-   - 个性化响应生成
-
-3. **渲染与展示（Generate & Render）**
-   - Markdown 富文本渲染
-   - 代码块语法高亮
-   - 数学公式和图表支持
-
----
-
-## 🚀 使用方法
-
-<div align="center">
-  <img src="./public/main/user_workflow.png" alt="User Workflow" width="100%"/>
-  <p><i>用户使用流程示意图</i></p>
-</div>
-
-### 快速上手
-
-1. **配置 API**
-   - 首次启动时配置您的 LLM API（支持 OpenAI、Claude 等）
-   - 设置您的快捷键（默认：`Ctrl/Cmd + Shift + A`）
-
-2. **文本选择模式**
-   ```
-   选中任意文本 → 按下快捷键 → 获得智能解答
-   ```
-   适用场景：网页、文档、代码编辑器等可选中文本的场景
-
-3. **OCR 识别模式**
-   ```
-   按下快捷键 → 框选屏幕区域 → 自动识别文字并解答
-   ```
-   适用场景：PDF、图片、扫描文档等不可选中的内容
-
-4. **持续对话**
-   - 在弹出窗口中可继续追问
-   - 支持多轮对话，保留上下文
-
-### 使用示例
-
-#### 场景一：技术文档学习
-```
-选中 "KL divergence" → 按快捷键
-```
-Swen 自动识别为**解释**意图，根据您的专业背景（如机器学习）提供针对性讲解，包括数学定义和代码实现。
-
-#### 场景二：外文阅读
-```
-选中 "Taylor polynomials" → 按快捷键
-```
-如果您的语言设置为中文，Swen 自动识别为**翻译**意图，提供"泰勒多项式"的翻译及简要说明。
-
-#### 场景三：长文总结
-```
-选中一大段论文摘要 → 按快捷键
-```
-Swen 自动识别为**总结**意图，提取核心要点，生成精炼的摘要。
-
----
-
-## 📦 安装说明
-
-### 从发布版本安装（推荐）
-
-1. 访问 [Releases](https://github.com/USTCKevinF/swen/releases) 页面
-2. 下载对应平台的安装包：
-   - **Windows**: `Swen-setup.exe`
-   - **macOS**: `Swen.dmg`
-3. 运行安装程序并按照提示完成安装
-
-### 从源码构建
-
-```bash
-# 克隆仓库
-git clone https://github.com/yourusername/swen.git
-cd swen
-
-# 安装依赖
-npm install
-
-# 开发模式运行
+```sh
+git clone https://github.com/USTCKevinF/Swen.git
+cd Swen
+npm ci
 npm run tauri dev
-
-# 构建生产版本
-npm run tauri build
 ```
 
----
+运行 `bash tools/build-local.sh` 生成本地签名的「随问.app」。脚本会输出安装包路径。默认构建无需 Apple 分发证书。
 
-## 🛠️ 技术栈
+### 运行测试
 
-- **框架**: [Tauri 2.0](https://tauri.app/) - 轻量级跨平台桌面应用框架
-- **后端**: [Rust](https://www.rust-lang.org/) - 高性能系统级操作
-- **前端**: [Vue 3](https://vuejs.org/) + [TypeScript](https://www.typescriptlang.org/)
-- **数据库**: SQLite - 本地存储用户配置和历史记录
-- **OCR引擎**: 内置 OCR 模型
-- **UI组件**: 支持 Markdown、代码高亮、数学公式、Mermaid图表
+先运行 `npm run build` 生成前端资源，再执行以下命令。
 
----
-
-## 🔒 隐私与安全
-
-- ✅ 所有用户画像数据**本地加密存储**
-- ✅ 不上传任何个人数据到第三方服务器
-- ✅ API密钥安全存储在本地
-- ✅ 历史记录可随时清除
-
----
-
-## 📖 配置说明
-
-### API 配置
-支持主流 LLM 服务商：
-- OpenAI (GPT-3.5, GPT-4)
-- Anthropic (Claude)
-- 其他兼容 OpenAI API 格式的服务
-
-### 快捷键设置
-可在设置中自定义快捷键组合。
-
-### 个性化选项
-- 语言偏好
-- 回答详细程度
-- 默认意图识别行为
-
----
-
-## 🗺️ 路线图
-
-- [x] 基础文本选择捕获
-- [x] OCR 识别模式
-- [x] 意图自动识别
-- [x] 个性化引擎
-- [x] 跨平台支持 (Windows, macOS)
-- [ ] Linux 支持
-- [ ] 多语言界面
-- [ ] 插件系统
-- [ ] 本地模型支持
+```sh
+node --test tests/*.test.mjs
+node tests/ui-baseline.mjs
+(cd src-tauri && cargo test --locked --release --features custom-protocol --lib)
+```
 
 ---
 
@@ -229,7 +73,7 @@ npm run tauri build
 
 ## 📄 许可证
 
-本项目采用 MIT 许可证 - 详见 [LICENSE](LICENSE) 文件。
+本项目采用 MIT 许可证。
 
 ---
 
@@ -251,9 +95,9 @@ npm run tauri build
 ---
 
 <div align="center">
-  
+
   **如果觉得 Swen 对您有帮助，欢迎 Star ⭐ 本项目！**
-  
+
   Made with ❤️ by Wenjun Feng
-  
+
 </div>

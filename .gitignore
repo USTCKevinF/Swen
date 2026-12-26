@@ -24,3 +24,11 @@ doc/out
 *.njsproj
 *.sln
 *.sw?
+
+# Local signing files and credentials
+*.provisionprofile
+*.p12
+*.p8
+.env
+.env.*
+!.env.example

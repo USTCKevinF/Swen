@@ -3,18 +3,17 @@ mod config;
 mod hotkey;
 mod llm;
 mod ocr;
+mod profiles;
 mod screenshot;
 mod tray;
+mod vault;
 mod windows;
 
-use hotkey::{initialize_shortcut_handler, initialize_default_shortcuts};
+use hotkey::{initialize_default_shortcuts, initialize_shortcut_handler};
 use log::info;
 use once_cell::sync::OnceCell;
 use windows::open_settings_window;
-use config::is_first_run;
-use std::sync::Mutex;
-use tauri::Manager;
-pub struct StringWrapper(pub Mutex<String>);
+
 // Global AppHandle
 pub static APP: OnceCell<tauri::AppHandle> = OnceCell::new();
 
@@ -25,7 +24,11 @@ pub fn run() {
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_log::Builder::new().build())
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .level(log::LevelFilter::Warn)
+                .build(),
+        )
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
@@ -37,13 +40,13 @@ pub fn run() {
                     macos_accessibility_client::accessibility::application_is_trusted_with_prompt();
                 info!("MacOS Accessibility Trusted: {}", trusted);
             }
-            app.manage(StringWrapper(Mutex::new("".to_string())));
 
-            tray::init_tray(&app.handle())?;
             // Global AppHandle
             APP.get_or_init(|| app.handle().clone());
 
             config::init_config(app);
+            profiles::init().map_err(std::io::Error::other)?;
+            tray::init_tray(app.handle())?;
             // 初始化快捷键配置
             initialize_default_shortcuts();
             // Register Global Shortcut
@@ -51,8 +54,9 @@ pub fn run() {
                 Ok(()) => {}
                 Err(e) => info!("Failed to register global shortcut: {}", e),
             }
+            windows::preload_home(app.handle())?;
             // Check First Run
-            if is_first_run() {
+            if profiles::book()?.active_profile().is_none() {
                 // Open Config Window
                 info!("First Run, opening config window");
                 open_settings_window();
@@ -60,9 +64,16 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            config::reload_store,
+            profiles::load_profiles,
+            profiles::save_provider,
+            profiles::remove_provider,
+            profiles::switch_model,
+            profiles::list_models,
             hotkey::update_shortcut_from_frontend,
             llm::receive_stream,
+            llm::cancel_stream,
+            llm::warm_chat,
+            windows::take_input,
             screenshot::screenshot,
             screenshot::cut_image,
             ocr::system_ocr,

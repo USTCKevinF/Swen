@@ -36,10 +36,9 @@ pub fn screenshot() -> Result<(), String> {
         retries += 1;
     }
 
-    if !screenshot_path.exists() {
+    if !screenshot_path.is_file() {
         return Err("截图文件未生成".into());
     }
-
     Ok(())
 }
 
@@ -76,6 +75,7 @@ pub fn system_screenshot() -> Result<(), String> {
     let app_handle = APP.get().unwrap();
     let cache_dir = cache_dir().expect("无法获取缓存目录");
     let app_cache_dir = cache_dir.join(&app_handle.config().identifier);
+    std::fs::create_dir_all(&app_cache_dir).map_err(|err| err.to_string())?;
     let screenshot_path = app_cache_dir.join("Swen_screenshot.png");
     // 删除旧截图文件（如果存在）
     let _ = std::fs::remove_file(&screenshot_path);
@@ -85,5 +85,8 @@ pub fn system_screenshot() -> Result<(), String> {
         .output()
         .map_err(|e| e.to_string())?;
 
+    if !screenshot_path.is_file() {
+        return Err("已取消截图".into());
+    }
     Ok(())
 }

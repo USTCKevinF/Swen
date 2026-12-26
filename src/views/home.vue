@@ -1,186 +1,77 @@
 <script setup lang="ts">
-import { ElMessage } from 'element-plus';
-import { listen } from '@tauri-apps/api/event';
-// @ts-ignore - Vue import compatibility
-import { ref, onMounted, onUnmounted } from 'vue';
-import { getCurrentWindow } from '@tauri-apps/api/window';
-import { COMPREHENSIVE_EXPLANATION_PROMPT, EXPLANATION_SUMMARY_PROMPT } from '../utils/prompts';
-import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
-import DeepseekExplanation from '../components/explain/DeepseekExplanation.vue';
-import { calculateTextComplexity } from '../utils/textAnalysis';
-import { logger } from '../utils/logger';
+import { onMounted,onUnmounted,ref,shallowRef,provide } from 'vue'
+import { ElMessage } from 'element-plus'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import { invoke } from '@tauri-apps/api/core'
+import { listen,type UnlistenFn } from '@tauri-apps/api/event'
+import DeepseekExplanation from '../components/explain/DeepseekExplanation.vue'
+import { loadConfig,watchConfig,isRouter,type Config } from '../utils/chat'
 
-// Improved state management with better typing
-interface ChatMessage {
-  role: string;
-  content: string;
-}
-
-const isFavorite = ref(false);
-const inputText = ref("");
-const messages = ref<ChatMessage[]>([]);
-const currentRequestId = ref(0);
-const isPinned = ref(false);
-const isWindowHiding = ref(false);
-let isWindowFullyShown = false;
-
-const currentWindow = getCurrentWindow();
-let blurTimeout: ReturnType<typeof setTimeout> | null = null;
-let unlisten: any = null;
-let unlistenInput: any = null;
-let unlistenFocus: any = null;
-let unlistenMove: any = null;
-
-
-// 添加ref用于获取DeepseekExplanation组件实例
-const deepseekExplanationRef = ref();
-
-// 监听失去焦点事件
-const setupWindowBlurListener = async () => {
-  unlisten = await listen('tauri://blur', () => {
-    if (currentWindow.label === 'home') {
-      if (isWindowFullyShown && !isPinned.value && !isWindowHiding.value) {
-        // 清理已存在的超时
-        if (blurTimeout) {
-          clearTimeout(blurTimeout);
-          blurTimeout = null;
-        }
-        
-        // 设置窗口隐藏状态
-        isWindowHiding.value = true;
-        
-        // 立即隐藏窗口，然后清理内容
-        (async () => {
-          try {
-            await currentWindow.hide();
-            
-            // 窗口隐藏后再清理内容
-            deepseekExplanationRef.value?.cancelFetchStream();
-            deepseekExplanationRef.value?.saveMultiChatHistory();
-            deepseekExplanationRef.value?.clearState();
-            inputText.value = "";
-            messages.value = [];
-          } catch (error) {
-            logger.error('Failed to hide window', error);
-          } finally {
-            isWindowHiding.value = false;
-          }
-        })();
-      }
-    }
-  });
-};
-
-// 处理收藏点击事件
-const handleFavoriteClick = () => {
-  isFavorite.value = !isFavorite.value;
-  // TODO: 在此处添加实际的收藏/取消收藏逻辑
+const win=getCurrentWindow()
+const deepseekExplanationRef=ref<InstanceType<typeof DeepseekExplanation>>()
+const config=shallowRef<Config|null>(null)
+provide('chat-config',config)
+const messages=ref<import('../utils/chat').Message[]>([])
+const isFavorite=ref(false)
+function handleFavoriteClick(){
+  isFavorite.value=!isFavorite.value
   ElMessage({
-    message: isFavorite.value ? '收藏成功' : '已取消收藏',
-    type: isFavorite.value ? 'success' : 'info',
-    duration: 2000
-  });
-};
-
-// 监听后端发送的文本更新事件
-const listenInputUpdate = async () => {
-  unlistenInput = await listen('update-input', (event: any) => {
-    // 清空组件状态
-    deepseekExplanationRef.value?.clearState();
-    const { payload, requestId } = event.payload;
-    // 只处理最新的请求
-    if (requestId && requestId > currentRequestId.value) {
-      currentRequestId.value = requestId;
-      inputText.value = payload.trim();
-      let wordCount = calculateTextComplexity(payload.trim());
-      logger.debug('Text complexity calculated', { wordCount, text: payload.trim().substring(0, 50) + '...' });
-      if (wordCount > 600) {
-        // 更新messages列表
-        messages.value = [
-          { role: "system", content: EXPLANATION_SUMMARY_PROMPT },
-          { role: "user", content: payload.trim() }
-        ];
-      } else {
-        // 更新messages列表
-        messages.value = [
-          { role: "system", content: COMPREHENSIVE_EXPLANATION_PROMPT },
-          { role: "user", content: payload.trim() }
-        ];
+    message:isFavorite.value?'收藏成功':'已取消收藏',
+    type:isFavorite.value?'success':'info',
+    duration:2000
+  })
+}
+const isPinned=ref(false)
+const handlePinClick=()=>{isPinned.value=!isPinned.value}
+const cleanup: UnlistenFn[]=[]
+let blurTimer=0
+let latest=0
+let loaded=false
+function resetChat(){
+  deepseekExplanationRef.value?.reset()
+  messages.value=[]
+}
+function refocus(){
+  clearTimeout(blurTimer)
+  deepseekExplanationRef.value?.focus()
+  if(config.value && isRouter(config.value) && config.value.lowLatency)void invoke('warm_chat').catch(()=>{})
+}
+async function drain(){
+  if(!loaded)return
+  const item=await invoke<{requestId:number,payload:string}|null>('take_input')
+  if(item && item.requestId>latest){
+    latest=item.requestId
+    clearTimeout(blurTimer)
+    deepseekExplanationRef.value?.reset()
+    messages.value=[{role:'user',content:item.payload.trim()}]
+  }
+}
+async function reload(){
+  const next=await loadConfig()
+  if(config.value && (config.value.baseURL!==next.baseURL || config.value.model!==next.model || config.value.apiKey!==next.apiKey || config.value.providerId!==next.providerId || config.value.auth!==next.auth))resetChat()
+  config.value=next
+}
+onMounted(async()=>{
+  cleanup.push(...await Promise.all([
+    listen('input-ready',drain),
+    watchConfig(reload),
+    win.onMoved(()=>clearTimeout(blurTimer)),
+    win.onFocusChanged(({payload})=>{
+      if(payload)refocus()
+      else if(!isPinned.value){
+        clearTimeout(blurTimer)
+        blurTimer=window.setTimeout(()=>{resetChat();void win.hide()},100)
       }
-    }
-  });
-};
+    }),
+    win.onCloseRequested(async e=>{e.preventDefault();resetChat();await win.hide()})
+  ]))
+  await reload()
+  loaded=true
+  await drain()
+  if(await win.isVisible())refocus()
+})
+onUnmounted(()=>{clearTimeout(blurTimer);cleanup.forEach(f=>f())})
 
-// 取消隐藏窗口的公共函数
-const cancelHideWindow = () => {
-  if (blurTimeout) {
-    clearTimeout(blurTimeout);
-    blurTimeout = null;
-  }
-  isWindowHiding.value = false;
-};
-
-onMounted(async () => {
-  try {
-    await listenInputUpdate();
-    await setupWindowBlurListener();
-    
-    // 监听获得焦点事件，取消关闭计时
-    unlistenFocus = await listen('tauri://focus', () => {
-      cancelHideWindow();
-    });
-    
-    // 监听移动事件，取消关闭计时
-    unlistenMove = await listen('tauri://move', () => {
-      cancelHideWindow();
-    });
-    
-    isWindowFullyShown = true;
-    
-    await new Promise(resolve => setTimeout(resolve, 200));
-
-    // 添加初始化完成事件
-    const appWindow = await getCurrentWebviewWindow();
-    await appWindow.emit("home-ready");
-    logger.debug('Home component ready');
-    
-  } catch (err) {
-    logger.error('Failed to initialize window listeners', err);
-  }
-});
-
-// 清理事件监听
-onUnmounted(() => {
-  // 清理所有超时
-  if (blurTimeout) {
-    clearTimeout(blurTimeout);
-    blurTimeout = null;
-  }
-  
-  // 清理所有事件监听器
-  if (unlisten) {
-    unlisten();
-  }
-  if (unlistenInput) {
-    unlistenInput();
-  }
-  if (unlistenFocus) {
-    unlistenFocus();
-  }
-  if (unlistenMove) {
-    unlistenMove();
-  }
-});
-
-// 处理pin点击事件
-const handlePinClick = () => {
-  isPinned.value = !isPinned.value;
-  // 如果取消钉住且窗口失去焦点，则立即隐藏窗口
-  if (!isPinned.value && !document.hasFocus()) {
-    cancelHideWindow();
-    currentWindow.hide();
-  }
-};
 </script>
 
 <template>

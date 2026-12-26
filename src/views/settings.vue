@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { getCurrentWindow } from '@tauri-apps/api/window';
-// @ts-ignore 忽略Vue导入错误
-import { onMounted, ref, computed, onUnmounted } from 'vue';
+import { onMounted, ref, onUnmounted } from 'vue';
 import { useI18n } from 'vue-i18n';
 import General from '../components/settings/general.vue';
 import Shortcut from '../components/settings/shortcut.vue';
@@ -10,32 +9,33 @@ import About from '../components/settings/about.vue';
 import Funding from '../components/settings/funding.vue';
 import History from '../components/settings/history.vue';
 import { Setting, Operation, Monitor, InfoFilled, MilkTea, Document } from '@element-plus/icons-vue'
-import { useConfig } from '../composables/useConfig';
+import { loadConfig, hasKey, watchConfig } from '../utils/chat';
 
 const { t } = useI18n();
 const currentWindow = getCurrentWindow();
 
-const currentComponent = ref('General');
+const currentComponent = ref<keyof typeof componentMap>('General');
 const activeIndex = ref('1');
 
-// 获取模型配置状态
-const { property: baseURL } = useConfig('llm.baseURL', '');
-const { property: apiKey } = useConfig('llm.apiKey', '');
-const { property: model } = useConfig('llm.model', '');
+const isModelConfigured = ref(false)
+const refresh = async () => {
+  const cfg=await loadConfig()
+  isModelConfigured.value=Boolean(cfg.baseURL && hasKey(cfg) && cfg.model)
+}
+let unsubscribe:(()=>void)|undefined
+onUnmounted(()=>unsubscribe?.())
 
-// 检查模型是否已配置
-const isModelConfigured = computed(() => {
-  return baseURL.value && apiKey.value && model.value;
-});
-
-const switchComponent = (componentName: string, index: string) => {
+const switchComponent = (componentName: keyof typeof componentMap, index: string) => {
   currentComponent.value = componentName;
   activeIndex.value = index;
 };
 
 onMounted(async () => {
   try {
-    currentWindow.show();
+    await currentWindow.show();
+    unsubscribe=await watchConfig(refresh)
+    await refresh()
+    if(!isModelConfigured.value && currentComponent.value==='General')switchComponent('Model','3')
   } catch (err) {
     console.error(err)
   }
@@ -103,10 +103,13 @@ const componentMap = {
           </el-menu>
         </el-aside> 
         <el-main class="bg-gray-50 p-8 scrollable-main">
+          <Model v-if="currentComponent==='Model'" />
+          <template v-else>
           <h2 class="text-xl font-medium mb-6">{{ getPageTitle() }}</h2>
           <div class="bg-white rounded-lg p-3 pl-1 shadow-sm h-5/6">
             <component :is="componentMap[currentComponent]" />
           </div>
+          </template>
         </el-main>
       </el-container>
     </el-container>

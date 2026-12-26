@@ -4,7 +4,7 @@
       "macOS": {
         "entitlements": "./Entitlements.plist",
         "files": {
-          "embedded.provisionprofile": "/Users/fengwenjun/private_keys/Swen_provisioning_profile.provisionprofile"
+          "embedded.provisionprofile": "./Swen_provisioning_profile.provisionprofile"
         }
       }
     }
