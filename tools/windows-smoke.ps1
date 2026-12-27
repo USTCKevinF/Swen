@@ -150,6 +150,17 @@ try {
     Assert-SwenRunning
     if (-not (Test-Path -LiteralPath $config)) { throw 'First-run configuration missing' }
     Write-Host 'PASS fresh profile and visible settings window.'
+    $second = Start-Process -FilePath $exePath -PassThru
+    try {
+        if (!$second.WaitForExit(10000) -or $second.ExitCode -ne 0) {
+            throw 'Second launch did not hand off to the tray process.'
+        }
+    } finally {
+        if (-not $second.HasExited) { $second.Kill() }
+        $second.Dispose()
+    }
+    Assert-SwenRunning
+    Write-Host 'PASS second launch reused the tray process.'
     Test-SwenInteraction $settings
     Assert-SwenRunning
 } finally {

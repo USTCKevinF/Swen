@@ -32,6 +32,11 @@ pub(super) fn persist_change(b: &Book, previous: &str, next: &str) -> Result<(),
     credentials::rotate(previous, next, |erase| write(b, erase), vault::retire)
 }
 
+fn destination(book: &Book) -> Option<(&str, &str, &str, &str)> {
+    let p = book.active_profile()?;
+    Some((&p.id, &p.url, &p.auth, &book.model))
+}
+
 fn write(b: &Book, erase: bool) -> Result<(), String> {
     let holder = APP.get().unwrap().state::<config::StoreWrapper>();
     let store = holder.0.lock().unwrap();
@@ -56,7 +61,14 @@ fn write(b: &Book, erase: bool) -> Result<(), String> {
         }
         return Err("无法保存平台配置".into());
     }
-    *ACTIVE.lock().unwrap() = Some(b.active_only());
+    let next = b.active_only();
+    let mut active = ACTIVE.lock().unwrap();
+    // Invalidate both in-flight OCR/selection and results waiting in the queue
+    // before the new destination can be read by the chat window.
+    if active.as_ref().and_then(destination) != destination(&next) {
+        crate::windows::invalidate_input();
+    }
+    *active = Some(next);
     Ok(())
 }
 
@@ -150,6 +162,27 @@ pub(crate) fn init() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn invalidate_delayed_input_on_destination_change_only() {
+        let mut b = presets();
+        b.active = b.providers[0].id.clone();
+        b.providers[0].auth = "ref-1".into();
+        b.providers[0].selected = vec!["first".into(), "second".into()];
+        b.model = "first".into();
+        let original = b.clone();
+        b.providers[0].name = "renamed".into();
+        assert_eq!(destination(&original), destination(&b));
+        b.model = "second".into();
+        assert_ne!(destination(&original), destination(&b));
+        b.model = "first".into();
+        b.providers[0].auth = "ref-2".into();
+        assert_ne!(destination(&original), destination(&b));
+        b.providers[0].auth = "ref-1".into();
+        b.providers[0].url = "https://example.org/v1".into();
+        assert_ne!(destination(&original), destination(&b));
+        b.active.clear();
+        assert_eq!(destination(&b), None);
+    }
     #[test]
     fn retry_only_the_matching_legacy_key() {
         let mut b = presets();

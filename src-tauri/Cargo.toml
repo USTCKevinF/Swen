@@ -43,7 +43,7 @@ mouse_position = "0.1.4"
 macos-accessibility-client = "0.0.1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_Threading"] }
 windows = { version = "0.58", features = [
     "Foundation", "Foundation_Collections", "Graphics_Imaging", "Globalization",
     "Media_Ocr", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Gdi",

@@ -98,9 +98,28 @@ fn replace(
     Ok(())
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn windows_shortcut_allowed(key: Shortcut) -> bool {
+    use tauri_plugin_global_shortcut::Modifiers;
+    // Global shortcuts also fire while editing another application. A plain
+    // letter (or Shift+letter) must never send a selection to a provider.
+    key.mods
+        .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER)
+        || key
+            .key
+            .to_string()
+            .strip_prefix('F')
+            .and_then(|n| n.parse::<u8>().ok())
+            .is_some_and(|n| (1..=24).contains(&n))
+}
+
 fn apply(name: &str, key: &str, persist: bool) -> Result<(), String> {
     let &(name, _, handler) = BINDINGS.iter().find(|b| b.0 == name).ok_or("未知快捷键")?;
     let next = key.trim().parse::<Shortcut>().map_err(|_| "无效的快捷键")?;
+    #[cfg(target_os = "windows")]
+    if !windows_shortcut_allowed(next) {
+        return Err("请使用含 Ctrl、Alt 或 Win 的组合键，或单独使用功能键。".into());
+    }
     let manager = APP.get().unwrap().global_shortcut();
     let mut active = ACTIVE.lock().map_err(|_| "无法读取快捷键状态")?;
     replace(
@@ -166,6 +185,16 @@ pub fn update_shortcut_from_frontend(
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn typing_never_triggers_a_windows_shortcut() {
+        for key in ["E", "Shift+E", "Space", "Digit3"] {
+            assert!(!windows_shortcut_allowed(key.parse().unwrap()), "{key}");
+        }
+        for key in ["F6", "Ctrl+E", "Alt+W", "Super+Q"] {
+            assert!(windows_shortcut_allowed(key.parse().unwrap()), "{key}");
+        }
+    }
 
     #[test]
     fn startup_continues_after_conflict() {

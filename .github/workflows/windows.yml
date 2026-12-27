@@ -51,6 +51,8 @@ jobs:
             src-tauri/target/release/build
             src-tauri/target/release/.fingerprint
           key: swen-win-x64-${{ steps.rust.outputs.version }}-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml') }}
+          restore-keys: |
+            swen-win-x64-${{ steps.rust.outputs.version }}-
       - name: Build the per-user NSIS installer
         run: npm run tauri -- build --ci --bundles nsis -- --locked
       - name: Test native services and local credentials

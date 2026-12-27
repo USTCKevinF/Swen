@@ -418,8 +418,12 @@ fn finish_input(app: &AppHandle, id: u64, result: Result<Option<String>, String>
     });
 }
 
-pub fn activate(app: &AppHandle) {
+pub(crate) fn invalidate_input() {
     INPUT.lock().unwrap().begin();
+}
+
+pub fn activate(app: &AppHandle) {
+    invalidate_input();
     open_main_window(app);
 }
 
@@ -444,6 +448,17 @@ mod tests {
         pending.begin();
         assert!(!pending.submit(newer, "late".into()));
         assert!(pending.payload.is_none());
+    }
+
+    #[test]
+    fn changing_destination_invalidates_a_pending_or_queued_selection() {
+        let old = INPUT.lock().unwrap().begin();
+        invalidate_input();
+        assert!(!INPUT.lock().unwrap().submit(old, "late OCR".to_owned()));
+        let id = INPUT.lock().unwrap().begin();
+        assert!(INPUT.lock().unwrap().submit(id, "selection".to_owned()));
+        invalidate_input();
+        assert!(INPUT.lock().unwrap().payload.is_none());
     }
 
     #[test]
