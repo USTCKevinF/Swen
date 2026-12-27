@@ -27,6 +27,15 @@ The screenshots show sample settings. Reasoning and context preferences are save
 
 Set the Base URL to the API root such as `https://example.com/v1`. Swen appends `/chat/completions` and can fetch the catalog from `/models`. Use HTTPS for remote providers. Testing a connection can incur charges.
 
+## Ask about images
+
+Open **⌥ Q** and press **⌘ V** in the input field. Paste up to four images together or one at a time. Click a thumbnail to zoom, use the arrow keys to browse and press Esc to return. Ask about each image by number, or press Enter with just the images for a description of each.
+
+- Select a model that accepts images. Refresh the catalog to check input capabilities. For custom providers or selected models with unknown capabilities, toggle **Images** in the model list and save. Switching to a compatible model preserves unsent image drafts. Swen never switches providers automatically.
+- Swen processes images locally on paste. Each source can be up to 20 MB and 40 megapixels. The long edge is capped at 2048 pixels or 4096 in HD for fine print. Swen re-encodes the image and compresses further if needed. Enter sends the visible attachments to the selected model.
+- Follow-ups marked **Reuse** send the same group again and may incur additional charges. The next paste replaces it unless you select **Add**. Select **Clear** for text only. Hiding the window retains the group. Closing the conversation or asking about a new selection or OCR result clears it.
+- History saves the image count, question and answer. The images cannot be recovered from history. ⌥ W still performs OCR locally and sends the extracted text only.
+
 ## Data and network access
 
 - New keys go into macOS Keychain. Swen migrates existing single-provider settings. If Keychain is unavailable, Swen displays a warning and continues using the old configuration and retries migration at the next launch.

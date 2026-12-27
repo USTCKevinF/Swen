@@ -56,7 +56,15 @@ fn parse(data: &[u8]) -> Result<Vec<Value>, String> {
             .filter(|c| !c.is_control())
             .take(150)
             .collect::<String>();
-        out.push(json!({"id":mid,"name":name,"reasoning":row["reasoning"],"effort":row["effort"]}));
+        let mut item =
+            json!({"id":mid,"name":name,"reasoning":row["reasoning"],"effort":row["effort"]});
+        if let Some(inputs) = row["architecture"]["input_modalities"]
+            .as_array()
+            .or_else(|| row["input_modalities"].as_array())
+        {
+            item["input_modalities"] = json!(inputs);
+        }
+        out.push(item);
     }
     if out.is_empty() {
         return Err("没有可用对话模型，可以手动输入 ID".into());
@@ -86,6 +94,21 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn normalizes_input_modalities_separately_from_output_support() {
+        let rows = parse(
+            br#"[
+                {"id":"a","architecture":{"input_modalities":["image","text"],"output_modalities":["text"]}},
+                {"id":"b","input_modalities":["text"],"architecture":{"output_modalities":["image","text"]}},
+                {"id":"c","architecture":{"output_modalities":["text","image"]}}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(rows[0]["input_modalities"], json!(["image", "text"]));
+        assert_eq!(rows[1]["input_modalities"], json!(["text"]));
+        assert!(rows[2].get("input_modalities").is_none());
     }
 
     #[test]

@@ -52,7 +52,14 @@
     </div>
 
     <!-- 输入框区域 - 固定在底部 -->
-    <div class="flex gap-2 sticky bottom-0 py-1">
+    <ImageTray v-if="images.length || pending"
+      :images="images" :pending="pending" :carried="carried" :locked="locked"
+      :can-append="canAppend" :append-next="appendNext" :hd="hd"
+      :target="target" :blocked="blocked" :en="en" :preview-url="previewUrl"
+      @remove="remove" @clear="clear" @toggle-append="appendNext = !appendNext"
+      @toggle-hd="toggleHd" @preview="previewId = $event"
+    />
+    <div class="flex gap-2 sticky bottom-0 py-1" @paste.capture="pasteImages">
       <el-input
         v-model="newQuestion"
         :placeholder="isLoading ? t('explain.answering') : t('explain.continueAsking')"
@@ -65,9 +72,11 @@
 </template>
 
 <script setup lang="ts">
-import { inject, ref, watch, type ShallowRef } from 'vue'
+import { computed, inject, ref, watch, type ShallowRef } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
+import ImageTray from './ImageTray.vue'
+import { useChatImages } from '../../composables/useChatImages'
 import MdPreview from './LocalPreview.vue'
 import 'md-editor-v3/lib/preview.css'
 import type { Config, Message } from '../../utils/chat'
@@ -79,15 +88,51 @@ const config = inject<ShallowRef<Config | null>>('chat-config')!
 const { chatHistory, isLoading, deepseekResponse, ask, reset, focus } = useChatSession(config, locale)
 const newQuestion = ref('')
 
-function handleKeyDown(e: KeyboardEvent) {
-  const text = newQuestion.value.trim()
-  if (e.isComposing || e.keyCode === 229 || isLoading.value || !text) return
+const en = computed(() => locale.value === 'en')
+const { images, pending, carried, hd, appendNext, canAppend, previewId, previewUrl, locked,
+  pasteImages, clear, remove, toggleHd, ready } = useChatImages(isLoading, en)
+const blocked = computed(() => config.value?.vision !== true)
+const target = computed(() => {
+  if (!config.value) return en.value ? 'Loading…' : '读取设置中…'
+  if (!blocked.value) return config.value.target
+  return en.value ? 'Choose an image model' : '请切换到看图模型'
+})
+
+async function handleKeyDown(e: KeyboardEvent) {
+  if (e.isComposing || e.keyCode === 229 || isLoading.value || previewId.value) return
+  const draft = newQuestion.value
+  if (pending.value) {
+    const destination = config.value
+    if (!await ready() || config.value !== destination || draft !== newQuestion.value ||
+      previewId.value || isLoading.value || document.hidden || !document.hasFocus()) return
+  }
+  const group = images.value
+  const text = draft.trim()
+  if (!text && (!group.length || carried.value)) return
   if (!config.value) {
     ElMessage.info('正在读取设置')
     return
   }
+  if (!group.length) {
+    newQuestion.value = ''
+    void ask(text, 'chat')
+    return
+  }
+  if (blocked.value) {
+    ElMessage.warning(en.value ? 'Choose an image model or enable image input in model settings.'
+      : '请切换到看图模型，或在「选择模型」里为支持看图的模型点选「图片」。草稿已保留。')
+    return
+  }
+  const prompt = text || (en.value ? 'Describe each image in order.' : '请按顺序分别说明每张图片的内容。')
   newQuestion.value = ''
-  void ask(text, 'chat')
+  const answered = await ask(prompt, 'chat', group.map(image => image.full))
+  if (images.value !== group) return
+  if (answered) {
+    carried.value = true
+    appendNext.value = false
+  } else if (!newQuestion.value) {
+    newQuestion.value = draft
+  }
 }
 
 watch(() => props.messages, items => {
@@ -108,9 +153,13 @@ async function copyAnswer(text: string) {
 const copyQuestion = copyAnswer
 
 defineExpose({
-  reset() {
+  reset(changingModel = false) {
+    const keepDraft = changingModel && !isLoading.value && !carried.value && (images.value.length || pending.value)
     reset()
-    newQuestion.value = ''
+    if (!keepDraft) {
+      clear()
+      newQuestion.value = ''
+    }
   },
   focus
 })

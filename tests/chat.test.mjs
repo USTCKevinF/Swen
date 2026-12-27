@@ -88,3 +88,20 @@ test('Tauri channel frees callbacks on terminal packet, early rejection and canc
   assert.equal(window[key()],undefined)
   delete globalThis.window
 })
+
+test('pictures only go on the last message of an explicitly enabled model',()=>{
+  const images=['data:image/png;base64,YQ==','data:image/jpeg;base64,Yg==']
+  const history=[system,...pair,current]
+  const cfg={...api,vision:true}
+  assert.equal(mod.wireMessages(cfg,history,[]),history)
+  for (const vision of [false,undefined]) {
+    assert.throws(()=>mod.wireMessages({...cfg,vision},history,images),/选择支持图片/)
+  }
+  assert.throws(()=>mod.wireMessages(cfg,history,['https://example.org/img']),/格式/)
+  assert.throws(()=>mod.wireMessages(cfg,history,Array(5).fill(images[0])),/数量/)
+  const result=mod.wireMessages(cfg,history,images)
+  assert.deepEqual(result.slice(0,-1),history.slice(0,-1))
+  assert.deepEqual(result.at(-1).content,[{type:'text',text:'新问题'},
+    ...images.map(url=>({type:'image_url',image_url:{url}}))])
+  assert.equal(history.at(-1).content,'新问题')
+})

@@ -1,6 +1,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { OPENROUTER, FLASH, HELIUM, LITE, root, readActiveBook, thinkingOptions, type Provider, type Book } from './platforms'
+import { OPENROUTER, FLASH, HELIUM, LITE, root, readActiveBook, thinkingOptions, visionFor, display, providerName, type Provider, type Book } from './platforms'
+import { MAX_IMAGES } from './images'
 export { OPENROUTER, FLASH, root }
 export type Message = {role: 'user' | 'system' | 'assistant', content: string}
 export type Metrics = {
@@ -9,7 +10,7 @@ export type Metrics = {
   provider:string|null, truncated:boolean, clientFirstMs?:number, clientFortyMs?:number
 }
 export const defaults = {
-  baseURL: '', apiKey: '', model: '', maxContextLength: 6, lowLatency: true,
+  target: '', vision:undefined as boolean|undefined, baseURL: '', apiKey: '', model: '', maxContextLength: 6, lowLatency: true,
   extras: '', contextBudget:6144, providerId:'', auth:'', thinkingOptions:undefined as Record<string,unknown>|undefined
 }
 export type Config = typeof defaults
@@ -19,6 +20,7 @@ export function configFor(p:Provider,model:string,key=''):Config{
   const m=p.models.find(x=>x.id===model)
   if(!m)throw new Error('请先选择模型')
   return {...defaults,baseURL:root(p.url),model,apiKey:key.trim(),auth:p.auth,providerId:p.id,
+    target:[providerName(p,false)||p.id,display(m)].join(' · '),vision:visionFor(p,m),
     maxContextLength:m.turns||6,extras:p.extras,thinkingOptions:thinkingOptions(p,m)}
 }
 export function activeConfig(book:Book){
@@ -92,7 +94,21 @@ function release(channel:Channel<Event>){
   if(internals?.unregisterCallback)internals.unregisterCallback(channel.id)
   else Reflect.deleteProperty(window,'_'+channel.id)
 }
-export function request(c:Config,messages:Message[],chunk:(text:string)=>void){
+// Only expand the current user message, after text context trimming.
+export function wireMessages(c:Config, messages:Message[], images:readonly string[]){
+  if (!images.length) return messages
+  if (c.vision !== true) throw new Error('请先选择支持图片的模型')
+  const last = messages[messages.length - 1]
+  if (last?.role !== 'user' || images.length > MAX_IMAGES ||
+    images.some(url => !/^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/]/.test(url))) {
+    throw new Error('请检查图片数量或格式')
+  }
+  return [...messages.slice(0,-1),{role:'user',content:[
+    {type:'text',text:last.content},
+    ...images.map(url=>({type:'image_url', image_url:{url}}))
+  ]}]
+}
+export function request(c:Config,messages:Message[],chunk:(text:string)=>void,images:readonly string[]=[]){
   const start=performance.now()
   const id=crypto.randomUUID()
   let cancel=noop
@@ -101,7 +117,7 @@ export function request(c:Config,messages:Message[],chunk:(text:string)=>void){
     let prompt
     try{
       if(!/^https?:\/\//i.test(url)||!c.model.trim())throw new Error('请先在设置中填写 API 地址和模型名称')
-      prompt={...optionsFor(c),model:c.model.trim(),messages,stream:true}
+      prompt={...optionsFor(c),model:c.model.trim(),messages:wireMessages(c,messages,images),stream:true}
     }catch(error){
       chunk=noop
       reject(error)

@@ -31,10 +31,10 @@ let revision=0
 let previous:Config|null=null
 let reading=false
 let session=0
-function resetChat(){
+function resetChat(changingModel=false){
   session++
   clearTimeout(blurTimer)
-  deepseekExplanationRef.value?.reset()
+  deepseekExplanationRef.value?.reset(changingModel)
   messages.value=[]
 }
 function refocus(){
@@ -70,7 +70,7 @@ async function reload(){
   }
   if(version!==revision)return
   if(previous && (previous.baseURL!==next.baseURL || previous.model!==next.model ||
-    previous.apiKey!==next.apiKey || previous.providerId!==next.providerId || previous.auth!==next.auth))resetChat()
+    previous.apiKey!==next.apiKey || previous.providerId!==next.providerId || previous.auth!==next.auth))resetChat(true)
   previous=next
   config.value=next
   if(loaded)await drain()

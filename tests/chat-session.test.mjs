@@ -38,7 +38,7 @@ test('blur preserves streams and drafts, history snapshots are isolated and part
       async invoke(cmd,args){
         if(cmd==='load_active_profile')return {active:'p',model,providers:[{
           id:'p',url:'http://localhost:0',format:'generic',kind:'custom',auth:'anonymous',
-          extras:'',selected:[model],models:[{id:model}]
+          extras:'',selected:[model],models:[{id:model, input_modalities:model==='vision'?['text','image']:['text']}]
         }]}
         if(cmd==='receive_stream')requests.push(args)
         if(cmd==='cancel_stream')cancels++
@@ -56,6 +56,11 @@ test('blur preserves streams and drafts, history snapshots are isolated and part
       async select(){throw Error('read error')}
     })}}
   }
+  mocks['./images']=mocks['../utils/images']={...load('utils/images',mocks)}
+  mocks['../utils/images'].prepareImage=async (file,hd,id)=>({
+    id, file, name:file.name, url:'thumb', full:'data:image/png;base64,'+file.name
+  })
+  mocks['../../composables/useChatImages']=load('composables/useChatImages',mocks)
   mocks['./platforms']=load('utils/platforms',mocks)
   mocks['../utils/chat']=load('utils/chat',mocks)
   mocks['../utils/prompts']=load('utils/prompts',mocks)
@@ -71,7 +76,7 @@ test('blur preserves streams and drafts, history snapshots are isolated and part
   const home=compile(script('views/home')+'\nexport {deepseekExplanationRef,messages}',mocks)
   globalThis.defineProps=()=>({get messages(){return home.messages.value}})
   globalThis.defineExpose=v=>{home.deepseekExplanationRef.value=v}
-  const chat=compile(script('components/explain/DeepseekExplanation')+'\nexport {chatHistory,newQuestion,handleKeyDown,isLoading}',mocks)
+  const chat=compile(script('components/explain/DeepseekExplanation')+'\nexport {chatHistory,newQuestion,handleKeyDown,isLoading,pasteImages,images,carried,appendNext}',mocks)
   await Promise.all(mounted.map(f=>f()))
   const send=text=>{chat.newQuestion.value=text;chat.handleKeyDown({})}
   const last=()=>requests.at(-1)
@@ -170,6 +175,87 @@ test('blur preserves streams and drafts, history snapshots are isolated and part
   await end()
   assert.equal(writes.length,archived+1)
   await assert.rejects(mocks['./database'].getPaginatedChatHistory(1,10),/read error/)
+
+  const paste = (...names) => chat.pasteImages({ preventDefault(){},
+    clipboardData:{files:names.map(name=>({name,type:'image/png'}))} })
+  const count = requests.length
+  paste('AAA','BBB')
+  paste('CCC')
+  await idle()
+  send('对比')
+  assert.equal(requests.length, count)
+  assert.equal(chat.newQuestion.value, '对比')
+  assert.equal(chat.images.value.length, 3)
+  model='vision'
+  await events['chat-config-saved']()
+  assert.equal(chat.images.value.length, 3)
+  assert.equal(chat.newQuestion.value, '对比')
+  assert.equal(requests.length, count)
+  const parts = () => last().prompt.messages.at(-1).content
+  const names = () => parts().slice(1).map(i=>i.image_url.url.split(',')[1])
+  send('对比')
+  assert.deepEqual(names(), ['AAA','BBB','CCC'])
+  emit({error:'offline'})
+  await idle()
+  assert.equal(chat.newQuestion.value, '对比')
+  assert.equal(chat.carried.value, false)
+  send('')
+  assert.ok(parts()[0].text)
+  assert.deepEqual(names(), ['AAA','BBB','CCC'])
+  emit({text:'看到了'})
+  await end()
+  assert.equal(chat.carried.value, true)
+  send('第二张呢')
+  assert.deepEqual(names(), ['AAA','BBB','CCC'])
+  assert.ok(last().prompt.messages.slice(0,-1).every(m=>typeof m.content==='string'))
+  emit({text:'第二张'})
+  await end()
+  assert.match(writes.at(-1).values[1], /图片 ×3/)
+  assert.doesNotMatch(JSON.stringify(writes), /data:image|image_url/)
+  chat.appendNext.value=true
+  paste('DDD')
+  await idle()
+  paste('EEE')
+  await idle()
+  send('第四张')
+  assert.deepEqual(names(), ['AAA','BBB','CCC','DDD'])
+  emit({text:'第四张'})
+  await end()
+  paste('EEE')
+  send('新图')
+  await idle()
+  assert.deepEqual(names(), ['EEE'])
+  emit({text:'新图'})
+  await end()
+  const beforeSwitch = requests.length
+  paste('FFF')
+  send('仍在处理')
+  model='another'
+  await events['chat-config-saved']()
+  await idle()
+  assert.equal(requests.length,beforeSwitch)
+  // Decoding completed before the new config was read. Keep only that unsent draft.
+  assert.deepEqual(chat.images.value.map(i=>i.name), ['FFF'])
+  assert.equal(chat.newQuestion.value,'仍在处理')
+  assert.equal(chat.carried.value,false)
+  paste('GGG')
+  input={requestId:2,payload:'选中的文字'}
+  await events['input-ready']()
+  await idle()
+  assert.equal(parts(),'选中的文字')
+  assert.equal(chat.images.value.length, 0)
+  await end()
+  model='vision'
+  await events['chat-config-saved']()
+  paste('HHH')
+  await idle()
+  send('已发送')
+  emit({text:'收到'})
+  await end()
+  assert.equal(chat.carried.value,true)
+  model='another'
+  await events['chat-config-saved']()
+  assert.equal(chat.images.value.length,0)
 })
 
 test('first text is immediate, later fragments share a frame and finalization drains it', t => {

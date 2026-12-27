@@ -9,6 +9,7 @@ export const levels=['minimal','low','medium','high','xhigh','max']
 export type Protocol='generic'|'router'|'deep'|'ali'|'effort'
 export type Model={
   id:string, name:string, manual?:boolean, unavailable?:boolean,
+  input_modalities?:string[], visionOverride?:boolean,
   levels?:string[], required?:boolean, defaultLevel?:string, switchable?:boolean,
   thinking?:boolean, level?:string, turns?:number
 }
@@ -18,7 +19,7 @@ export type Provider={
 }
 export type Book={providers:Provider[],active:string,model:string}
 export type Remote={
-  id:string, name?:string,
+  id:string, name?:string, input_modalities?:string[],
   reasoning?:{supported_efforts?:string[]|null,mandatory?:boolean,default_effort?:string},
   effort?:{supported_levels?:string[],default_level?:string}
 }
@@ -67,8 +68,31 @@ export function searchGroups(groups:ReturnType<typeof selectedGroups>,query:stri
   })})).filter(group=>group.models.length)
 }
 export function visible(book:Book,query=''){return searchGroups(selectedGroups(book),query)}
+function defaultVision(p:Provider,m:Model):boolean|undefined{
+  if(m.input_modalities?.length)return m.input_modalities.includes('image')
+  // Older OpenRouter catalogs lack input modalities. Never infer other IDs or providers.
+  if(p.kind==='router'&&root(p.url)===OPENROUTER&&(m.id===FLASH||m.id==='openai/gpt-6.3-astra'))return true
+}
+export function visionFor(p:Provider,m:Model):boolean|undefined{
+  const known=defaultVision(p,m)
+  if(p.kind!=='custom'&&known!==undefined)return known
+  return m.visionOverride??known
+}
+export function canSetVision(p:Provider,m:Model){
+  return p.kind==='custom'||defaultVision(p,m)===undefined
+}
+export function toggleVision(p:Provider,m:Model){
+  if(!canSetVision(p,m))return
+  const next=!visionFor(p,m)
+  if(next===!!defaultVision(p,m))delete m.visionOverride
+  else m.visionOverride=next
+}
 function remoteModel(r:Remote):Model{
   const m:Model={id:r.id,name:r.name?.trim()||r.id}
+  const inputs=r.input_modalities
+  if(Array.isArray(inputs)&&inputs.length&&inputs.every(v=>typeof v==='string'&&v.trim())){
+    m.input_modalities=inputs.map(v=>v.trim().toLowerCase())
+  }
   const rr=r.reasoning
   const available=rr?.supported_efforts===null?levels:rr?.supported_efforts??r.effort?.supported_levels
   if(rr||r.effort){
@@ -82,7 +106,7 @@ function remoteModel(r:Remote):Model{
 // Reserve space for user data within the native store's 10,000-row limit.
 const maxModels=10000
 function keepModel(m:Model,selected:Set<string>){
-  return m.manual||selected.has(m.id)||m.turns||m.level||m.thinking!==undefined
+  return m.manual||selected.has(m.id)||m.turns||m.level||m.thinking!==undefined||m.visionOverride!==undefined
 }
 function fitCatalog(rows:Model[],selected:Set<string>){
   if(rows.length<=maxModels)return rows
@@ -118,6 +142,7 @@ export function mergeCatalog(p:Provider,rows:Remote[]){
       if(old.thinking!==undefined)fresh.thinking=old.thinking
       if(old.level!==undefined)fresh.level=old.level
       if(old.turns!==undefined)fresh.turns=old.turns
+      if(old.visionOverride!==undefined)fresh.visionOverride=old.visionOverride
     }
     next.push(fresh)
   }

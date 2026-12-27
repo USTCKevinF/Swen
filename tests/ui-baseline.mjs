@@ -35,6 +35,8 @@ if (process.argv.includes('--from-original')) {
   const baseline = JSON.parse(readFileSync(new URL('./original-ui.json', import.meta.url), 'utf8'))
   // Also cover the provider views introduced or redesigned in 1.2 and the active tray menu.
   Object.assign(baseline, JSON.parse(readFileSync(new URL('./ui-stream-baseline.json', import.meta.url), 'utf8')))
+  // 1.3 adds the optional image tray and model capability controls.
+  Object.assign(baseline, JSON.parse(readFileSync(new URL('./ui-images.json', import.meta.url), 'utf8')))
   const retired = 'src/views/screenshot.vue'
   assert.equal(existsSync(retired), false, 'The old web overlay was retired in favor of native capture')
   delete baseline[retired]
@@ -42,5 +44,5 @@ if (process.argv.includes('--from-original')) {
     assert.equal(digest(file, readFileSync(file)), hash, file)
   }
   const n = Object.keys(baseline).filter(f => f.endsWith('.vue')).length
-  console.log('OK', n, 'unchanged Vue templates and styles, tray, icons, locales and global stylesheet')
+  console.log('OK', n, 'verified Vue templates and styles, tray, icons, locales and global stylesheet')
 }
