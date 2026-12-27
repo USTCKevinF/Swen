@@ -52,7 +52,14 @@
     </div>
 
     <!-- 输入框区域 - 固定在底部 -->
-    <div class="flex gap-2 sticky bottom-0 py-1">
+    <ImageTray v-if="images.length || pending"
+      :images="images" :pending="pending" :carried="carried" :locked="locked"
+      :can-append="canAppend" :append-next="appendNext" :hd="hd"
+      :target="target" :blocked="blocked" :en="en" :preview-url="previewUrl"
+      @remove="remove" @clear="clear" @toggle-append="appendNext = !appendNext"
+      @toggle-hd="toggleHd" @preview="previewId = $event"
+    />
+    <div class="flex gap-2 sticky bottom-0 py-1" @paste.capture="pasteImages">
       <el-input
         v-model="newQuestion"
         :placeholder="isLoading ? t('explain.answering') : t('explain.continueAsking')"
@@ -65,107 +72,97 @@
 </template>
 
 <script setup lang="ts">
-import {ref,shallowRef,onUnmounted,nextTick,computed,watch,inject,type ShallowRef} from 'vue'
-import {ElMessage} from 'element-plus'
-import {MdPreview} from 'md-editor-v3'
+import { computed, inject, ref, watch, type ShallowRef } from 'vue'
+import { ElMessage } from 'element-plus'
+import { useI18n } from 'vue-i18n'
+import ImageTray from './ImageTray.vue'
+import { useChatImages } from '../../composables/useChatImages'
+import MdPreview from './LocalPreview.vue'
 import 'md-editor-v3/lib/preview.css'
-import 'katex/dist/katex.min.css'
-import {useI18n} from 'vue-i18n'
-import {context,request,type Config,type Message} from '../../utils/chat'
-import {promptFor} from '../../utils/prompts'
-import {saveChatHistory} from '../../utils/database'
+import type { Config, Message } from '../../utils/chat'
+import { useChatSession } from '../../composables/useChatSession'
 
-const {t}=useI18n()
-const props=defineProps<{messages:Message[]}>()
-const config=inject<ShallowRef<Config|null>>('chat-config')!
-type Row={question:string,answer:string,model:string}
-const chatHistory=ref<Row[]>([])
-const history:Message[]=[]
-const newQuestion=ref('')
-const active=shallowRef<ReturnType<typeof request>|null>(null)
-const isLoading=computed(()=>!!active.value)
-const deepseekResponse=ref('')
-let frame=0
-let pending=''
-function flush(){
-  if(frame)cancelAnimationFrame(frame)
-  frame=0
-  if(pending){deepseekResponse.value+=pending;pending=''}
-}
-function reset(){
-  active.value?.cancel()
-  active.value=null
-  flush()
-  const rows=chatHistory.value.filter(r=>r.answer)
-  if(rows.length){
-    const response=rows.map(r=>'Q: '+r.question+'\n\nA: '+r.answer).join('\n\n')
-    void saveChatHistory({content:rows[0].question,response,model:rows[rows.length-1].model,timestamp:new Date().toISOString()})
-  }
-  history.length=0
-  chatHistory.value=[]
-  newQuestion.value=''
-  deepseekResponse.value=''
-}
-function handleKeyDown(e:KeyboardEvent){
-  if(e.isComposing || e.keyCode===229 || isLoading.value || !newQuestion.value.trim())return
-  if(!config.value){ElMessage.info('正在读取设置');return}
-  const text=newQuestion.value.trim()
-  newQuestion.value=''
-  void ask(text,'chat')
-}
-async function ask(text:string,mode:'chat'|'selection'|'summary'){
-  const cfg=config.value
-  if(!cfg || !text)return
-  if(history.length===0)history.push({role:'system',content:promptFor(mode,'zh')})
-  const msg:Message={role:'user',content:text}
-  const messages=context([...history,msg],cfg.maxContextLength,cfg.contextBudget)
-  chatHistory.value.push({question:text,answer:'',model:cfg.model})
-  const row=chatHistory.value[chatHistory.value.length-1]
-  deepseekResponse.value=''
-  const handle=request(cfg,messages,(delta)=>{
-    if(active.value!==handle)return
-    pending+=delta
-    // Render the first received text immediately. Subsequent Markdown updates
-    // are merged once per frame; occluded WebViews can pause animation frames.
-    if((!deepseekResponse.value && pending.trim()) || document.hidden)flush()
-    else if(!frame)frame=requestAnimationFrame(flush)
-  })
-  active.value=handle
-  try {
-    const stats=await handle.result
-    if(active.value!==handle)return
-    flush()
-    row.answer=deepseekResponse.value
-    if(stats.truncated)ElMessage.warning('回答已达到输出上限')
-    history.push(msg,{role:'assistant',content:row.answer})
-  }catch(e){
-    if(active.value!==handle)return
-    flush()
-    row.answer=deepseekResponse.value || (e instanceof Error?e.message:String(e))
-    if(deepseekResponse.value)ElMessage.warning('回答未完整接收')
-  }finally{
-    if(active.value===handle){
-      active.value=null
-      await nextTick()
-      if(!active.value && document.hasFocus())focus()
-    }
-  }
-}
-watch(()=>props.messages,items=>{
-  const text=items.find(m=>m.role==='user')?.content
-  if(!text)return
-  const count=(text.match(/[a-zA-Z]+|[\u3400-\u9fff]/g)||[]).length
-  void ask(text,count>600?'summary':'selection')
+const { t, locale } = useI18n()
+const props = defineProps<{ messages: Message[] }>()
+const config = inject<ShallowRef<Config | null>>('chat-config')!
+const { chatHistory, isLoading, deepseekResponse, ask, reset, focus } = useChatSession(config, locale)
+const newQuestion = ref('')
+
+const en = computed(() => locale.value === 'en')
+const { images, pending, carried, hd, appendNext, canAppend, previewId, previewUrl, locked,
+  pasteImages, clear, remove, toggleHd, ready } = useChatImages(isLoading, en)
+const blocked = computed(() => config.value?.vision !== true)
+const target = computed(() => {
+  if (!config.value) return en.value ? 'Loading…' : '读取设置中…'
+  if (!blocked.value) return config.value.target
+  return en.value ? 'Choose an image model' : '请切换到看图模型'
 })
-async function copyAnswer(text:string){
-  try{await navigator.clipboard.writeText(text);ElMessage.success(t('explain.copySuccess'))}
-  catch{ElMessage.error(t('explain.copyFailed'))}
-}
-const copyQuestion=copyAnswer
-function focus(){document.querySelector<HTMLInputElement>('.option-item input')?.focus()}
-defineExpose({reset,focus})
-onUnmounted(reset)
 
+async function handleKeyDown(e: KeyboardEvent) {
+  if (e.isComposing || e.keyCode === 229 || isLoading.value || previewId.value) return
+  const draft = newQuestion.value
+  if (pending.value) {
+    const destination = config.value
+    if (!await ready() || config.value !== destination || draft !== newQuestion.value ||
+      previewId.value || isLoading.value || document.hidden || !document.hasFocus()) return
+  }
+  const group = images.value
+  const text = draft.trim()
+  if (!text && (!group.length || carried.value)) return
+  if (!config.value) {
+    ElMessage.info('正在读取设置')
+    return
+  }
+  if (!group.length) {
+    newQuestion.value = ''
+    void ask(text, 'chat')
+    return
+  }
+  if (blocked.value) {
+    ElMessage.warning(en.value ? 'Choose an image model or enable image input in model settings.'
+      : '请切换到看图模型，或在「选择模型」里为支持看图的模型点选「图片」。草稿已保留。')
+    return
+  }
+  const prompt = text || (en.value ? 'Describe each image in order.' : '请按顺序分别说明每张图片的内容。')
+  newQuestion.value = ''
+  const answered = await ask(prompt, 'chat', group.map(image => image.full))
+  if (images.value !== group) return
+  if (answered) {
+    carried.value = true
+    appendNext.value = false
+  } else if (!newQuestion.value) {
+    newQuestion.value = draft
+  }
+}
+
+watch(() => props.messages, items => {
+  const text = items.find(m => m.role === 'user')?.content
+  if (!text) return
+  const count = (text.match(/[a-zA-Z]+|[\u3400-\u9fff]/g) || []).length
+  void ask(text, count > 600 ? 'summary' : 'selection')
+})
+
+async function copyAnswer(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success(t('explain.copySuccess'))
+  } catch {
+    ElMessage.error(t('explain.copyFailed'))
+  }
+}
+const copyQuestion = copyAnswer
+
+defineExpose({
+  reset(changingModel = false) {
+    const keepDraft = changingModel && !isLoading.value && !carried.value && (images.value.length || pending.value)
+    reset()
+    if (!keepDraft) {
+      clear()
+      newQuestion.value = ''
+    }
+  },
+  focus
+})
 </script>
 
 <style scoped>

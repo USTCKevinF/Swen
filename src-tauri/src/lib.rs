@@ -1,6 +1,7 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 mod config;
 mod hotkey;
+mod http;
 mod llm;
 mod ocr;
 mod profiles;
@@ -21,9 +22,7 @@ pub static APP: OnceCell<tauri::AppHandle> = OnceCell::new();
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_sql::Builder::new().build())
-        .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .plugin(tauri_plugin_fs::init())
         .plugin(
             tauri_plugin_log::Builder::new()
                 .level(log::LevelFilter::Warn)
@@ -52,7 +51,7 @@ pub fn run() {
             // Register Global Shortcut
             match initialize_shortcut_handler("all") {
                 Ok(()) => {}
-                Err(e) => info!("Failed to register global shortcut: {}", e),
+                Err(e) => log::warn!("Failed to register global shortcut: {}", e),
             }
             windows::preload_home(app.handle())?;
             // Check First Run
@@ -65,18 +64,20 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             profiles::load_profiles,
+            profiles::load_active_profile,
+            profiles::update_model_preferences,
             profiles::save_provider,
             profiles::remove_provider,
             profiles::switch_model,
             profiles::list_models,
+            config::load_preferences,
+            config::save_preference,
+            hotkey::load_shortcuts,
             hotkey::update_shortcut_from_frontend,
             llm::receive_stream,
             llm::cancel_stream,
             llm::warm_chat,
             windows::take_input,
-            screenshot::screenshot,
-            screenshot::cut_image,
-            ocr::system_ocr,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -1,92 +1,114 @@
-use crate::APP;
-use dirs::cache_dir;
-use log::error;
-use log::info;
-use std::{thread::sleep, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
+use tauri::Manager;
 
-#[tauri::command]
-pub fn screenshot() -> Result<(), String> {
-    let handle = APP.get().unwrap();
-    let mut app_cache_dir_path = cache_dir().expect("获取缓存目录失败");
-    app_cache_dir_path.push(&handle.config().identifier.clone());
-    let screenshot_path = app_cache_dir_path.join("Swen_screenshot.png");
+// A capture belongs to one shortcut. Remove it on every exit, even if the
+// system cancels after creating a partial file or a newer shortcut wins.
+struct Capture(PathBuf);
 
-    // 确保目录存在
-    if !app_cache_dir_path.exists() {
-        std::fs::create_dir_all(&app_cache_dir_path).map_err(|e| e.to_string())?;
-    }
-
-    // 删除旧截图文件（如果存在）
-    let _ = std::fs::remove_file(&screenshot_path);
-
-    std::process::Command::new("screencapture")
-        .arg("-x") // 添加静默模式参数
-        .arg(screenshot_path.to_str().unwrap())
-        .output()
-        .map_err(|e| e.to_string())?;
-
-    // 等待文件生成（最多等待2秒）
-    let max_retries = 20;
-    let mut retries = 0;
-    while retries < max_retries {
-        if screenshot_path.exists() {
-            break;
-        }
-        sleep(Duration::from_millis(100));
-        retries += 1;
-    }
-
-    if !screenshot_path.is_file() {
-        return Err("截图文件未生成".into());
-    }
-    Ok(())
-}
-
-#[tauri::command]
-pub fn cut_image(left: u32, top: u32, width: u32, height: u32, app_handle: tauri::AppHandle) {
-    use dirs::cache_dir;
-    use image::GenericImage;
-    info!("Cut image: {}x{}+{}+{}", width, height, left, top);
-    let mut app_cache_dir_path = cache_dir().expect("Get Cache Dir Failed");
-    app_cache_dir_path.push(&app_handle.config().identifier.clone());
-    app_cache_dir_path.push("YYSM_Tool_screenshot.png");
-    if !app_cache_dir_path.exists() {
-        return;
-    }
-    let mut img = match image::open(&app_cache_dir_path) {
-        Ok(v) => v,
-        Err(e) => {
-            error!("error {:?}", e.to_string());
-            return;
-        }
-    };
-    let img2 = img.sub_image(left, top, width, height);
-    app_cache_dir_path.pop();
-    app_cache_dir_path.push("YYSM_Tool_screenshot_cut.png");
-    match img2.to_image().save(&app_cache_dir_path) {
-        Ok(_) => {}
-        Err(e) => {
-            error!("error cut image {:?}", e.to_string());
-        }
+impl Drop for Capture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
-pub fn system_screenshot() -> Result<(), String> {
-    let app_handle = APP.get().unwrap();
-    let cache_dir = cache_dir().expect("无法获取缓存目录");
-    let app_cache_dir = cache_dir.join(&app_handle.config().identifier);
-    std::fs::create_dir_all(&app_cache_dir).map_err(|err| err.to_string())?;
-    let screenshot_path = app_cache_dir.join("Swen_screenshot.png");
-    // 删除旧截图文件（如果存在）
-    let _ = std::fs::remove_file(&screenshot_path);
-    std::process::Command::new("screencapture")
-        .arg("-i")
-        .arg(screenshot_path.to_str().unwrap())
-        .output()
-        .map_err(|e| e.to_string())?;
+pub fn selected_text(
+    app: &tauri::AppHandle,
+    current: impl FnOnce() -> bool,
+) -> Result<Option<String>, String> {
+    let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    with_capture(
+        &dir,
+        |path| {
+            Command::new("/usr/sbin/screencapture")
+                .arg("-i")
+                .arg(path)
+                .status()
+                .map(|s| s.success())
+        },
+        current,
+        |path| crate::ocr::recognize(app, path),
+    )
+}
 
-    if !screenshot_path.is_file() {
-        return Err("已取消截图".into());
+fn with_capture(
+    dir: &Path,
+    capture: impl FnOnce(&Path) -> std::io::Result<bool>,
+    current: impl FnOnce() -> bool,
+    recognize: impl FnOnce(&Path) -> Result<String, String>,
+) -> Result<Option<String>, String> {
+    let image = Capture(dir.join(format!("Swen-{}.png", uuid::Uuid::new_v4())));
+    if !capture(&image.0).map_err(|err| err.to_string())? || !image.0.is_file() || !current() {
+        return Ok(None);
     }
-    Ok(())
+    recognize(&image.0).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_or_stale_capture_never_starts_ocr() {
+        for (ok, has_file, current) in [
+            (false, true, true),
+            (true, false, true),
+            (true, true, false),
+        ] {
+            let mut path = PathBuf::new();
+            let result = with_capture(
+                &std::env::temp_dir(),
+                |file| {
+                    path = file.to_owned();
+                    if has_file {
+                        std::fs::write(file, b"partial")?;
+                    }
+                    Ok(ok)
+                },
+                || current,
+                |_| panic!("unexpected OCR"),
+            );
+            assert_eq!(result, Ok(None));
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
+    fn overlapping_captures_are_isolated_even_when_ocr_fails() {
+        let dir = std::env::temp_dir();
+        let mut outer = PathBuf::new();
+        let mut inner = PathBuf::new();
+        let result = with_capture(
+            &dir,
+            |path| {
+                outer = path.to_owned();
+                std::fs::write(path, b"first")?;
+                Ok(true)
+            },
+            || true,
+            |first| {
+                let failed = with_capture(
+                    &dir,
+                    |path| {
+                        inner = path.to_owned();
+                        std::fs::write(path, b"second")?;
+                        Ok(true)
+                    },
+                    || true,
+                    |second| {
+                        assert_ne!(first, second);
+                        Err("OCR failed".to_owned())
+                    },
+                );
+                assert!(failed.is_err());
+                assert!(!inner.exists());
+                Ok(std::fs::read_to_string(first).unwrap())
+            },
+        );
+        assert_eq!(result, Ok(Some("first".to_owned())));
+        assert!(!outer.exists());
+    }
 }

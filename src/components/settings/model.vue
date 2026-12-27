@@ -4,8 +4,7 @@ import {useI18n} from 'vue-i18n'
 import {ElMessage} from 'element-plus'
 import {invoke} from '@tauri-apps/api/core'
 import {Plus,Minus,ArrowDown,ArrowRight,Setting,Check,Search,Close,Refresh} from '@element-plus/icons-vue'
-import {readBook,clone,visible,providerName,display,customProvider,capabilities,type Book,type Provider,type Model} from '../../utils/platforms'
-import {watchConfig} from '../../utils/chat'
+import {readBook,watchSelection,composing,selectedGroups,searchGroups,providerName,display,customProvider,capabilities,type Book,type Provider,type Model} from '../../utils/platforms'
 import BrandMark from './BrandMark.vue'
 import ModelCatalog from './ModelCatalog.vue'
 import ProviderForm from './ProviderForm.vue'
@@ -28,8 +27,9 @@ const busy=ref(false)
 const failure=ref('')
 const searchField=ref<HTMLInputElement>()
 const panel=ref<HTMLElement>()
-const choices=computed(()=>visible(book.value,search.value))
-const count=computed(()=>visible(book.value).reduce((s,g)=>s+g.models.length,0))
+const groups=computed(()=>selectedGroups(book.value))
+const choices=computed(()=>searchGroups(groups.value,search.value))
+const count=computed(()=>groups.value.reduce((s,g)=>s+g.models.length,0))
 const labels:Record<string,string>={minimal:'极低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'最高'}
 function levelName(level:string){return en.value?level.charAt(0).toUpperCase()+level.slice(1):labels[level]||level}
 function summary(p:Provider,m:Model){
@@ -47,7 +47,14 @@ async function reload(){
 let stop:(()=>void)|undefined
 let disposed=false
 onMounted(async()=>{
-  stop=await watchConfig(reload)
+  stop=await watchSelection(({active,model})=>{
+    if(!ready.value){void reload();return}
+    // Provider edits and preference writes return their result directly.
+    // A tray switch only changes the selection, never the catalog.
+    book.value.active=active
+    book.value.model=model
+    if(current.value)current.value.last=model
+  })
   if(disposed){stop();return}
   await reload()
 })
@@ -85,22 +92,26 @@ async function act(run:()=>Promise<Book>,message=''){
 function choose(p:Provider,id:string){
   void act(()=>invoke('switch_model',{id:p.id,model:id}),say('已切换至 ','Switched to ')+providerName(p,en.value))
 }
-function pickFirst(){
+function pickFirst(e:KeyboardEvent){
+ if(composing(e))return
  const group=choices.value[0]
  if(group)choose(group.provider,group.models[0].id)
 }
 function save(p:Provider,key='',activate:string|null=null,empty=p.auth==='anonymous'){
   void act(()=>invoke('save_provider',{provider:p,newKey:key,activate,allowEmpty:empty}),t('settings.model.saveSuccess'))
 }
-function remove(){
-  if(edited.value)void act(()=>invoke('remove_provider',{id:edited.value!.id}),t('settings.model.saveSuccess'))
+function remove(deactivate:boolean){
+  if(edited.value)void act(()=>invoke('remove_provider',{id:edited.value!.id,deactivate}),t('settings.model.saveSuccess'))
 }
-function adjust(diff:Partial<Model>){
-  if(!current.value||!model.value||busy.value)return
-  const p=clone(current.value)
-  const m=p.models.find(x=>x.id===book.value.model)!
-  Object.assign(m,diff)
-  void act(()=>invoke('save_provider',{provider:p,newKey:'',activate:null,allowEmpty:p.auth==='anonymous'}))
+async function adjust(diff:Pick<Model,'thinking'|'level'|'turns'>){
+  const target=model.value
+  if(!current.value||!target||busy.value)return
+  busy.value=true
+  try{
+    const saved=await invoke<Model>('update_model_preferences',{id:current.value.id,model:target.id,...diff})
+    Object.assign(target,saved)
+  }catch(e){ElMessage.error(String(e));await reload()}
+  finally{busy.value=false}
 }
 function toggle(){
   if(caps.value&&!caps.value.required)adjust({thinking:!caps.value.on,level:caps.value.level})

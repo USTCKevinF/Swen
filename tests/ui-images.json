@@ -1,0 +1,5 @@
+{
+  "src/components/explain/DeepseekExplanation.vue": "c3515515b30fb83305103c53bd7fbfa12e0aa4b0386a178b34f3a2cff75941e6",
+  "src/components/explain/ImageTray.vue": "5425e49ddccf31b531d6a5739ea83ae93e96bbfa86932a296e77178d4b26bc33",
+  "src/components/settings/ModelCatalog.vue": "f4b0a202a363b71586e23969eb8cc65ba926b14075ff9a70cbedb5b6bc6ca197"
+}

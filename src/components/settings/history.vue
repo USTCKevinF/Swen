@@ -3,8 +3,8 @@ import { useI18n } from 'vue-i18n';
 import { Calendar, Delete } from '@element-plus/icons-vue';
 import { ElMessageBox, ElMessage } from 'element-plus';
 // @ts-ignore 忽略Vue导入错误
-import { ref, reactive, onMounted } from 'vue';
-import { initDatabase, getPaginatedChatHistory, deleteChatHistory, clearAllChatHistory, ChatHistory, extractTitle } from '../../utils/database';
+import { ref, reactive, onMounted, onUnmounted } from 'vue';
+import { getPaginatedChatHistory, deleteChatHistory, clearAllChatHistory, ChatHistory, extractTitle } from '../../utils/database';
 
 const { t } = useI18n();
 
@@ -24,23 +24,26 @@ const dialogVisible = ref<boolean>(false);
 const loading = ref<boolean>(false);
 
 // 从数据库加载历史记录
+let revision = 0;
 const loadHistoryData = async () => {
+  const current = ++revision;
   loading.value = true;
   try {
     const result = await getPaginatedChatHistory(
       pagination.currentPage, 
       pagination.pageSize
     );
+    if (current !== revision) return;
     historyData.value = result.data;
     pagination.total = result.total;
-  } catch (error) {
-    console.error('加载历史记录失败:', error);
+  } catch {
+    if (current !== revision) return;
     ElMessage({
       type: 'error',
       message: t('settings.history.loadFailed'),
     });
   } finally {
-    loading.value = false;
+    if (current === revision) loading.value = false;
   }
 };
 
@@ -135,9 +138,13 @@ const handleCurrentChange = (val: number): void => {
 };
 
 // 组件挂载时初始化数据库并加载历史记录
-onMounted(async () => {
-  await initDatabase();
-  loadHistoryData();
+onMounted(() => {
+  window.addEventListener('focus', loadHistoryData);
+  void loadHistoryData();
+});
+onUnmounted(() => {
+  revision++;
+  window.removeEventListener('focus', loadHistoryData);
 });
 </script>
 

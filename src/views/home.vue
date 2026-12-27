@@ -5,7 +5,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { invoke } from '@tauri-apps/api/core'
 import { listen,type UnlistenFn } from '@tauri-apps/api/event'
 import DeepseekExplanation from '../components/explain/DeepseekExplanation.vue'
-import { loadConfig,watchConfig,isRouter,type Config } from '../utils/chat'
+import { loadConfig,watchConfig,type Config } from '../utils/chat'
 
 const win=getCurrentWindow()
 const deepseekExplanationRef=ref<InstanceType<typeof DeepseekExplanation>>()
@@ -27,19 +27,27 @@ const cleanup: UnlistenFn[]=[]
 let blurTimer=0
 let latest=0
 let loaded=false
-function resetChat(){
-  deepseekExplanationRef.value?.reset()
+let revision=0
+let previous:Config|null=null
+let reading=false
+let session=0
+function resetChat(changingModel=false){
+  session++
+  clearTimeout(blurTimer)
+  deepseekExplanationRef.value?.reset(changingModel)
   messages.value=[]
 }
 function refocus(){
   clearTimeout(blurTimer)
   deepseekExplanationRef.value?.focus()
-  if(config.value && isRouter(config.value) && config.value.lowLatency)void invoke('warm_chat').catch(()=>{})
+  if(loaded && !config.value && !reading)void reload()
+  if(config.value?.auth && config.value.providerId)void invoke('warm_chat').catch(()=>{})
 }
 async function drain(){
-  if(!loaded)return
+  if(!loaded || !config.value)return
+  const current=session
   const item=await invoke<{requestId:number,payload:string}|null>('take_input')
-  if(item && item.requestId>latest){
+  if(current===session && item && item.requestId>latest){
     latest=item.requestId
     clearTimeout(blurTimer)
     deepseekExplanationRef.value?.reset()
@@ -47,9 +55,25 @@ async function drain(){
   }
 }
 async function reload(){
-  const next=await loadConfig()
-  if(config.value && (config.value.baseURL!==next.baseURL || config.value.model!==next.model || config.value.apiKey!==next.apiKey || config.value.providerId!==next.providerId || config.value.auth!==next.auth))resetChat()
+  const version=++revision
+  // Don't let a quick Enter after changing provider send to the old address.
+  reading=true
+  config.value=null
+  let next:Config
+  try{
+    next=await loadConfig()
+  }catch{
+    if(version===revision)ElMessage.warning('暂时无法读取模型设置，请重新打开窗口或检查设置')
+    return
+  }finally{
+    if(version===revision)reading=false
+  }
+  if(version!==revision)return
+  if(previous && (previous.baseURL!==next.baseURL || previous.model!==next.model ||
+    previous.apiKey!==next.apiKey || previous.providerId!==next.providerId || previous.auth!==next.auth))resetChat(true)
+  previous=next
   config.value=next
+  if(loaded)await drain()
 }
 onMounted(async()=>{
   cleanup.push(...await Promise.all([
@@ -60,7 +84,7 @@ onMounted(async()=>{
       if(payload)refocus()
       else if(!isPinned.value){
         clearTimeout(blurTimer)
-        blurTimer=window.setTimeout(()=>{resetChat();void win.hide()},100)
+        blurTimer=window.setTimeout(()=>{if(!isPinned.value)void win.hide()},100)
       }
     }),
     win.onCloseRequested(async e=>{e.preventDefault();resetChat();await win.hide()})
@@ -70,7 +94,7 @@ onMounted(async()=>{
   await drain()
   if(await win.isVisible())refocus()
 })
-onUnmounted(()=>{clearTimeout(blurTimer);cleanup.forEach(f=>f())})
+onUnmounted(()=>{revision++;session++;loaded=false;clearTimeout(blurTimer);cleanup.forEach(f=>f())})
 
 </script>
 

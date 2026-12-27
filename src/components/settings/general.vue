@@ -45,60 +45,23 @@
 </template>
 
 <script setup lang="ts">
-import { useConfig } from '../../composables/useConfig'
-// @ts-ignore 忽略Vue导入错误
-import { watch, ref, computed } from 'vue'
+import { inject } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { preferencesKey } from '../../composables/usePreferences'
 
-const { t, locale } = useI18n()
-const { property: language, setProperty: setLanguage } = useConfig('language', 'zh')
-console.log('初始语言设置：', language.value)
+const { t } = useI18n()
+const { language, windowPosition, rememberSize, isConfigLoaded } = inject(preferencesKey)!
 
-const languages = ref([
+const languages = [
   { value: 'zh', label: '中文' },
   { value: 'en', label: 'English' }
-])
+]
 
-const windowPositions = ref([
+const windowPositions = [
   { value: 'followMouse', label: 'settings.general.followMouse' },
   { value: 'center', label: 'settings.general.center' },
   { value: 'remember', label: 'settings.general.remember' }
-])
-
-const { property: windowPosition, setProperty: setWindowPosition } = useConfig('windowPosition', 'center')
-const { property: rememberSize, setProperty: setRememberSize, isLoaded: isRememberSizeLoaded } = useConfig('rememberSize', false)
-const { property: alwaysOnTop, setProperty: setAlwaysOnTop, isLoaded: isAlwaysOnTopLoaded } = useConfig('alwaysOnTop', true)
-
-// 添加一个计算属性来检查所有配置是否都已加载完成
-const isConfigLoaded = computed(() => 
-    isRememberSizeLoaded.value && isAlwaysOnTopLoaded.value
-)
-
-// 监听语言变化
-watch(language, (newValue: string) => {
-  console.log('当前选择的语言：', newValue)
-  if (newValue) {
-    setLanguage(newValue)
-    locale.value = newValue // 更新 i18n 的语言设置
-  }
-})
-
-// 监听窗口位置变化
-watch(windowPosition, (newValue: string) => {
-  if (newValue) {
-    setWindowPosition(newValue)
-  }
-})
-
-// 监听记住窗口大小设置变化
-watch(rememberSize, (newValue: boolean) => {
-  setRememberSize(newValue)
-})
-
-// 监听窗口置顶设置变化
-watch(alwaysOnTop, (newValue: boolean) => {
-  setAlwaysOnTop(newValue)
-})
+]
 </script>
 
 <style scoped>

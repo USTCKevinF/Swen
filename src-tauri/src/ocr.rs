@@ -1,40 +1,16 @@
-use dirs::cache_dir;
-use log::info;
-use std::path::PathBuf;
+use std::path::Path;
 use tauri::Manager;
 
-#[tauri::command(async)]
-#[cfg(target_os = "macos")]
-pub fn system_ocr(app_handle: tauri::AppHandle, lang: &str) -> Result<String, String> {
-    let mut app_cache_dir_path = cache_dir().expect("Get Cache Dir Failed");
-    app_cache_dir_path.push(&app_handle.config().identifier.clone());
-    if !app_cache_dir_path.exists() {
-        std::fs::create_dir_all(&app_cache_dir_path).map_err(|e| e.to_string())?;
-    }
-    app_cache_dir_path.push("Swen_screenshot.png");
-    info!("OCR 缓存目录: {:?}", app_cache_dir_path);
-    let arch = std::env::consts::ARCH;
-    let resource_dir: PathBuf = app_handle
-        .path()
-        .resource_dir()
-        .map_err(|_| "Failed to get resource directory".to_string())?;
-    let bin_path = resource_dir.join(format!("resources/ocr-{arch}-apple-darwin"));
-
-    info!("OCR 二进制文件路径: {:?}", bin_path);
-    let output = match std::process::Command::new(bin_path)
-        .arg(app_cache_dir_path.to_str().unwrap())
-        .arg(lang)
+pub fn recognize(app: &tauri::AppHandle, path: &Path) -> Result<String, String> {
+    let dir = app.path().resource_dir().map_err(|e| e.to_string())?;
+    let binary = format!("resources/ocr-{}-apple-darwin", std::env::consts::ARCH);
+    let output = std::process::Command::new(dir.join(binary))
+        .arg(path)
+        .arg("auto")
         .output()
-    {
-        Ok(v) => v,
-        Err(e) => return Err(e.to_string()),
-    };
-    let _ = std::fs::remove_file(&app_cache_dir_path);
-    if output.status.success() {
-        let content = String::from_utf8(output.stdout).unwrap_or_default();
-        Ok(content)
-    } else {
-        let content = String::from_utf8(output.stderr).unwrap_or_default();
-        Err(content)
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err("文字识别失败".to_owned());
     }
+    String::from_utf8(output.stdout).map_err(|_| "无法解码识别结果".to_owned())
 }

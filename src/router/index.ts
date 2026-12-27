@@ -2,7 +2,6 @@ import { createRouter, createWebHashHistory, RouteRecordRaw } from 'vue-router'
 import home from '../views/home.vue'
 import Default from '../views/default.vue'
 import settings from '../views/settings.vue'
-import screenshot from '../views/screenshot.vue'
 const routes: RouteRecordRaw[] = [
   {
     path: '/',
@@ -17,12 +16,7 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/settings',
     name: 'Settings',
-    component: settings,
-  },
-  {
-    path: '/screenshot',
-    name: 'Screenshot',
-    component: screenshot,
+    component: settings
   }
 ]
 

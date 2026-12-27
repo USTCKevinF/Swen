@@ -74,8 +74,7 @@
 </template>
 
 <script setup lang="ts">
-import { useConfig } from '../../composables/useConfig'
-import { unregister, isRegistered } from '@tauri-apps/plugin-global-shortcut'
+import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { invoke } from '@tauri-apps/api/core'
 import { Pointer, Crop } from '@element-plus/icons-vue'
@@ -116,9 +115,38 @@ const keyMap = {
   Suspend: 'Suspend'
 }
 
-const { property: selectionTranslate, setProperty: setSelectionTranslate } = useConfig('shortcut_text_selection', 'Option+E')
-const { property: ocr, setProperty: setOcr } = useConfig('shortcut_screenshot_ocr', 'Option+W')
-const { property: callSwen, setProperty: setCallSwen } = useConfig('shortcut_app_activation', 'Option+Q')
+// 输入框只编辑草稿。提交成功后，后端才会替换全局快捷键并保存设置。
+function binding() {
+  const draft = ref<string>()
+  const set = (value: string) => { draft.value = value }
+  return { draft, set, saved: '', busy: false }
+}
+
+const bindings = {
+  shortcut_text_selection: binding(),
+  shortcut_screenshot_ocr: binding(),
+  shortcut_app_activation: binding()
+}
+
+async function loadShortcuts() {
+  try {
+    const saved = await invoke<Record<keyof typeof bindings, string>>('load_shortcuts')
+    for (const name of Object.keys(bindings) as (keyof typeof bindings)[]) {
+      const state = bindings[name]
+      state.saved = saved[name]
+      if (state.draft.value === undefined) state.set(state.saved)
+    }
+    return true
+  } catch {
+    ElMessage.error('无法读取快捷键设置')
+    return false
+  }
+}
+const loaded = loadShortcuts()
+
+const { draft: selectionTranslate, set: setSelectionTranslate } = bindings.shortcut_text_selection
+const { draft: ocr, set: setOcr } = bindings.shortcut_screenshot_ocr
+const { draft: callSwen, set: setCallSwen } = bindings.shortcut_app_activation
 const keyDown = (e: KeyboardEvent, setKey: (value: string) => void) => {
   e.preventDefault()
   if (e.keyCode === 8) {
@@ -159,32 +187,30 @@ const keyDown = (e: KeyboardEvent, setKey: (value: string) => void) => {
     code = ''
   }
 
+  if (!code) return
   setKey(`${newValue}${newValue.length > 0 && code.length > 0 ? '+' : ''}${code}`)
 }
 
-const handleFocus = async (currentKey: string, setKey: (value: string) => void) => {
-  if (currentKey) {
-    await unregister(currentKey)
-    setKey('')
+const handleFocus = (currentKey: string | undefined, _setKey: (value: string) => void) => {
+  if (currentKey && document.activeElement instanceof HTMLInputElement) {
+    document.activeElement.select()
   }
 }
 
-const registerHandler = async (name: string, key: string) => {
+const registerHandler = async (name: keyof typeof bindings, key: string) => {
+  const state = bindings[name]
+  if (state.busy) return
+  state.busy = true
   try {
-    // Registration attempt for shortcut
-    const registered = await isRegistered(key)
-    if (registered) {
-      ElMessage.error('该快捷键已被注册')
-      return
-    }
-
-    await invoke('update_shortcut_from_frontend', {
-      name,
-      shortcut: key
-    })
+    if (!await loaded) return
+    await invoke('update_shortcut_from_frontend', { name, shortcut: key.trim() })
+    state.saved = key.trim()
     ElMessage.success('快捷键注册成功')
   } catch (error) {
     ElMessage.error(String(error))
+  } finally {
+    if (state.saved && state.draft.value === key) state.set(state.saved)
+    state.busy = false
   }
 }
 </script>
