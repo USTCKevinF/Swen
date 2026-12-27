@@ -3,17 +3,21 @@ mod config;
 mod hotkey;
 mod http;
 mod llm;
+#[cfg(target_os = "macos")]
 mod ocr;
 mod profiles;
+#[cfg_attr(target_os = "windows", path = "screenshot_win.rs")]
 mod screenshot;
+#[cfg(target_os = "windows")]
+mod selection_win;
 mod tray;
 mod vault;
 mod windows;
 
+use crate::windows::open_settings_window;
 use hotkey::{initialize_default_shortcuts, initialize_shortcut_handler};
 use log::info;
 use once_cell::sync::OnceCell;
-use windows::open_settings_window;
 
 // Global AppHandle
 pub static APP: OnceCell<tauri::AppHandle> = OnceCell::new();

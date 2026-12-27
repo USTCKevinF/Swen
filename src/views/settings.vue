@@ -9,6 +9,7 @@ import About from '../components/settings/about.vue';
 import Funding from '../components/settings/funding.vue';
 import History from '../components/settings/history.vue';
 import { Setting, Operation, Monitor, InfoFilled, MilkTea, Document } from '@element-plus/icons-vue'
+import { isWindows } from '../utils/desktop';
 import { readActiveBook, watchSelection, type Book } from '../utils/platforms';
 
 const { t } = useI18n();
@@ -69,9 +70,9 @@ const componentMap = {
 </script>
 
 <template>
-  <div class="common-layout h-full">
+  <div class="common-layout h-full" :style="{ '--overlay-height': isWindows ? '0px' : '36px' }">
     <el-container class="h-full">
-      <el-header class="h-9 bg-[#f7f6f6] " data-tauri-drag-region='true'></el-header>
+      <el-header v-if="!isWindows" class="h-9 bg-[#f7f6f6] " data-tauri-drag-region='true'></el-header>
       <el-container>
         <el-aside class="w-[240px] border-r border-gray-100 bg-white overflow-hidden fixed-aside">
           <div class="py-4 px-4 font-medium text-gray-400 text-sm">{{ t('settings.title') }}</div>
@@ -180,7 +181,7 @@ const componentMap = {
 
 .fixed-aside {
   position: fixed;
-  top: 36px;
+  top: var(--overlay-height);
   bottom: 0;
   left: 0;
 }
@@ -188,6 +189,6 @@ const componentMap = {
 .scrollable-main {
   margin-left: 240px;
   overflow-y: auto;
-  height: calc(100vh - 36px);
+  height: calc(100vh - var(--overlay-height));
 }
 </style>

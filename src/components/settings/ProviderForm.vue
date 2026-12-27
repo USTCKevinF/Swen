@@ -4,6 +4,7 @@ import {useI18n} from 'vue-i18n'
 import {ElMessageBox} from 'element-plus'
 import {ArrowLeft,ArrowRight,Lock,Refresh,View,Hide} from '@element-plus/icons-vue'
 import {clone,composing,display,root,selectedModels,providerName,type Provider} from '../../utils/platforms'
+import {isWindows} from '../../utils/desktop'
 import {configFor,request} from '../../utils/chat'
 import ModelCatalog from './ModelCatalog.vue'
 import BrandMark from './BrandMark.vue'
@@ -12,6 +13,12 @@ const emit=defineEmits<{back:[],save:[p:Provider,key:string,activate:string|null
 const {locale,t}=useI18n()
 const en=computed(()=>locale.value==='en')
 const say=(zh:string,english:string)=>en.value?english:zh
+const savedLabel=computed(()=>isWindows
+  ? say('已存入凭据管理器','Saved in Credential Manager')
+  : say('已存入钥匙串','Saved in Keychain'))
+const keyHint=computed(()=>isWindows
+  ? say('保存至 Windows 凭据管理器','Save in Credential Manager')
+  : say('填写后保存至 macOS 钥匙串','Save in macOS Keychain'))
 const p=ref(clone(props.provider))
 const custom=p.value.kind==='custom'
 const catalog=ref(false)
@@ -122,11 +129,11 @@ onUnmounted(()=>{test?.cancel();secret.value=''})
     <div class="line"><label for="p-secret">{{say('API 密钥','API key')}}</label>
      <div class="inline grow">
       <template v-if="saved&&!editing&&!empty">
-       <span class="saved-key grow"><el-icon><Lock/></el-icon>{{p.auth==='legacy'?say('沿用旧配置','Legacy key'):say('已存入钥匙串','Saved in Keychain')}}</span>
+       <span class="saved-key grow"><el-icon><Lock/></el-icon>{{p.auth==='legacy'?say('沿用旧配置','Legacy key'):savedLabel}}</span>
        <button class="text-btn" data-testid="replace" @click="editing=true">{{say('更换','Replace')}}</button>
       </template>
       <template v-else-if="!empty">
-       <input class="input" id="p-secret" v-model="secret" :type="reveal?'text':'password'" spellcheck="false" autocomplete="new-password" :placeholder="say('填写后保存至 macOS 钥匙串','Save in macOS Keychain')"/>
+       <input class="input" id="p-secret" v-model="secret" :type="reveal?'text':'password'" spellcheck="false" autocomplete="new-password" :placeholder="keyHint"/>
        <button class="icon-btn" :aria-label="say('显示或隐藏密钥','Show or hide key')" @click="reveal=!reveal"><el-icon><component :is="reveal?Hide:View"/></el-icon></button>
        <button v-if="saved" class="text-btn" @click="editing=false;secret='';reveal=false">{{say('撤销','Undo')}}</button>
       </template>

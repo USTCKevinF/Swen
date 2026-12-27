@@ -10,20 +10,29 @@ use tauri::{AppHandle, WebviewWindow};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent};
 
 type Handler = fn(&AppHandle, &Shortcut, ShortcutEvent);
+macro_rules! alt {
+    ($key:literal) => {
+        if cfg!(target_os = "windows") {
+            concat!("Alt+", $key)
+        } else {
+            concat!("Option+", $key)
+        }
+    };
+}
 const BINDINGS: [(&str, &str, Handler); 3] = [
     (
         "shortcut_text_selection",
-        "Option+E",
+        alt!("E"),
         handle_text_selection_shortcut,
     ),
     (
         "shortcut_screenshot_ocr",
-        "Option+W",
+        alt!("W"),
         handle_screenshot_ocr_shortcut,
     ),
     (
         "shortcut_app_activation",
-        "Option+Q",
+        alt!("Q"),
         handle_app_activation_shortcut,
     ),
 ];
@@ -183,9 +192,9 @@ mod tests {
 
     #[test]
     fn conflict_and_save_failure_preserve_old_binding() {
-        let old = "Option+E".parse::<Shortcut>().unwrap();
-        let conflict = "Option+W".parse::<Shortcut>().unwrap();
-        let next = "Option+T".parse::<Shortcut>().unwrap();
+        let old = alt!("E").parse::<Shortcut>().unwrap();
+        let conflict = alt!("W").parse::<Shortcut>().unwrap();
+        let next = alt!("T").parse::<Shortcut>().unwrap();
         let keys = RefCell::new(vec![old, conflict]);
         let add = |k| {
             if keys.borrow().contains(&k) {

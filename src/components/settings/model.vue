@@ -5,6 +5,7 @@ import {ElMessage} from 'element-plus'
 import {invoke} from '@tauri-apps/api/core'
 import {Plus,Minus,ArrowDown,ArrowRight,Setting,Check,Search,Close,Refresh} from '@element-plus/icons-vue'
 import {readBook,watchSelection,composing,selectedGroups,searchGroups,providerName,display,customProvider,capabilities,type Book,type Provider,type Model} from '../../utils/platforms'
+import {isWindows} from '../../utils/desktop'
 import BrandMark from './BrandMark.vue'
 import ModelCatalog from './ModelCatalog.vue'
 import ProviderForm from './ProviderForm.vue'
@@ -13,6 +14,9 @@ import './platform.css'
 const {t,locale}=useI18n()
 const en=computed(()=>locale.value==='en')
 const say=(cn:string,english:string)=>en.value?english:cn
+const legacyWarning=computed(()=>isWindows
+  ? say('凭据管理器不可用，仍在沿用旧配置。更换密钥可重新保存。','Credential Manager is unavailable. Replace the legacy key to save it again.')
+  : say('钥匙串不可用，仍在沿用旧配置。更换密钥可重新保存。','Keychain is unavailable. Replace the legacy key to save it again.'))
 const book=ref<Book>({active:'',model:'',providers:[]})
 const providers=computed(()=>book.value.providers)
 const current=computed(()=>providers.value.find(x=>x.id===book.value.active))
@@ -195,7 +199,7 @@ onUnmounted(()=>document.removeEventListener('pointerdown',outside))
      <button class="icon-btn" :aria-label="providerName(p,en)+' '+say('设置','settings')" @click="openEditor(p)"><el-icon><Setting/></el-icon></button>
     </div>
    </section>
-   <p v-if="current?.auth==='legacy'" class="subnote">{{say('钥匙串不可用，仍在沿用旧配置。更换密钥可重新保存。','Keychain is unavailable. Replace the legacy key to save it again.')}}</p>
+   <p v-if="current?.auth==='legacy'" class="subnote">{{legacyWarning}}</p>
   </div>
   <div v-else class="empty"><el-icon class="is-loading"><Refresh/></el-icon></div>
  </div>

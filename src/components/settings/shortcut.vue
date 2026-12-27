@@ -78,6 +78,7 @@ import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { invoke } from '@tauri-apps/api/core'
 import { Pointer, Crop } from '@element-plus/icons-vue'
+import { isWindows } from '../../utils/desktop'
 import { useI18n } from 'vue-i18n'
 
 const { t } = useI18n()
@@ -133,7 +134,9 @@ async function loadShortcuts() {
     const saved = await invoke<Record<keyof typeof bindings, string>>('load_shortcuts')
     for (const name of Object.keys(bindings) as (keyof typeof bindings)[]) {
       const state = bindings[name]
-      state.saved = saved[name]
+      state.saved = isWindows
+        ? saved[name].replace(/\bOption\+/gi, 'Alt+').replace(/\b(?:Command|Cmd|Super)\+/gi, 'Win+')
+        : saved[name]
       if (state.draft.value === undefined) state.set(state.saved)
     }
     return true
@@ -154,19 +157,11 @@ const keyDown = (e: KeyboardEvent, setKey: (value: string) => void) => {
     return
   }
 
-  let newValue = ''
-  if (e.ctrlKey) {
-    newValue = 'Ctrl'
-  }
-  if (e.shiftKey) {
-    newValue = `${newValue}${newValue.length > 0 ? '+' : ''}Shift`
-  }
-  if (e.metaKey) {
-    newValue = `${newValue}${newValue.length > 0 ? '+' : ''}Command`
-  }
-  if (e.altKey) {
-    newValue = `${newValue}${newValue.length > 0 ? '+' : ''}Option`
-  }
+  const modifiers = []
+  if (e.ctrlKey) modifiers.push('Ctrl')
+  if (e.shiftKey) modifiers.push('Shift')
+  if (e.metaKey) modifiers.push(isWindows ? 'Win' : 'Command')
+  if (e.altKey) modifiers.push(isWindows ? 'Alt' : 'Option')
 
   let code = e.code
   if (code.startsWith('Key')) {
@@ -188,7 +183,7 @@ const keyDown = (e: KeyboardEvent, setKey: (value: string) => void) => {
   }
 
   if (!code) return
-  setKey(`${newValue}${newValue.length > 0 && code.length > 0 ? '+' : ''}${code}`)
+  setKey([...modifiers, code].join('+'))
 }
 
 const handleFocus = (currentKey: string | undefined, _setKey: (value: string) => void) => {
@@ -203,7 +198,9 @@ const registerHandler = async (name: keyof typeof bindings, key: string) => {
   state.busy = true
   try {
     if (!await loaded) return
-    await invoke('update_shortcut_from_frontend', { name, shortcut: key.trim() })
+    // global-hotkey accepts Super for the Windows logo key.
+    const shortcut = isWindows ? key.trim().replace(/\bWin\+/gi, 'Super+') : key.trim()
+    await invoke('update_shortcut_from_frontend', { name, shortcut })
     state.saved = key.trim()
     ElMessage.success('快捷键注册成功')
   } catch (error) {

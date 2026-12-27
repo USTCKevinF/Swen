@@ -2,6 +2,7 @@ use crate::config::{get_config_value as get, StoreWrapper};
 use crate::screenshot::selected_text;
 use crate::APP;
 use log::warn;
+#[cfg(target_os = "macos")]
 use mouse_position::mouse_position::Mouse;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -9,9 +10,11 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
     Mutex,
 };
-use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Monitor, WebviewWindow, WindowEvent,
-};
+#[cfg(target_os = "windows")]
+use tauri::PhysicalPosition;
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, WebviewWindow, WindowEvent};
+#[cfg(target_os = "macos")]
+use tauri::{LogicalPosition, Monitor};
 use tauri_plugin_global_shortcut::{Shortcut, ShortcutEvent, ShortcutState};
 
 type Point = [f64; 2];
@@ -31,6 +34,7 @@ struct Screen {
 impl Screen {
     // Quartz mouse locations are in points. Tauri reports physical pixels with
     // each display's own scale, including for negative display origins.
+    #[cfg(target_os = "macos")]
     fn from_monitor(m: &Monitor) -> Self {
         let origin = m.position().to_logical::<f64>(m.scale_factor());
         let size = m.size().to_logical::<f64>(m.scale_factor());
@@ -99,7 +103,10 @@ fn track_geometry(window: &WebviewWindow) {
         let mut next = saved_geometry();
         match event {
             WindowEvent::Moved(p) if get("windowPosition") == Some(json!("remember")) => {
+                #[cfg(target_os = "macos")]
                 let p = p.to_logical::<f64>(scale);
+                #[cfg(target_os = "windows")]
+                let p = p.cast::<f64>();
                 next.position = Some([p.x, p.y]);
             }
             WindowEvent::Resized(s) if get("rememberSize") == Some(json!(true)) => {
@@ -134,11 +141,77 @@ fn track_geometry(window: &WebviewWindow) {
     });
 }
 
+#[cfg(target_os = "windows")]
+fn place(
+    window: &WebviewWindow,
+    mouse: Point,
+    desired: Geometry,
+    minimum: Point,
+) -> tauri::Result<()> {
+    use ::windows::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONULL},
+    };
+    // Windows uses virtual-desktop pixels for positions, even on mixed-DPI
+    // monitors. Only convert size to logical units on the chosen screen.
+    let at = |[x, y]: Point| window.monitor_from_point(x, y).ok().flatten();
+    let Some(screen) = desired
+        .position
+        .and_then(at)
+        .or_else(|| at(mouse))
+        .or(window.primary_monitor()?)
+    else {
+        return window.center();
+    };
+    let scale = screen.scale_factor();
+    let origin = screen.position();
+    let mut area = Screen {
+        origin: [origin.x as f64, origin.y as f64],
+        size: [screen.size().width as f64, screen.size().height as f64],
+    };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the monitor is borrowed from the system, info is a live output buffer.
+    unsafe {
+        let monitor = MonitorFromPoint(
+            POINT {
+                x: origin.x,
+                y: origin.y,
+            },
+            MONITOR_DEFAULTTONULL,
+        );
+        if GetMonitorInfoW(monitor, &mut info).as_bool() {
+            let r = info.rcWork;
+            area.origin = [r.left as f64, r.top as f64];
+            area.size = [(r.right - r.left) as f64, (r.bottom - r.top) as f64];
+        }
+    }
+    let pixels = |size: Point| size.map(|value| (value * scale).round());
+    let desired = Geometry {
+        size: Some(pixels(desired.size.unwrap_or([500., 400.]))),
+        ..desired
+    };
+    if let Some(([x, y], [w, h])) = layout(&[area], mouse, desired, pixels(minimum)) {
+        window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32))?;
+        window.set_size(tauri::PhysicalSize::new(w as u32, h as u32))?;
+    }
+    Ok(())
+}
+
 fn present(window: &WebviewWindow, home: bool) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
     let mouse = match Mouse::get_mouse_position() {
         Mouse::Position { x, y } => [x as f64, y as f64],
         Mouse::Error => [0., 0.],
     };
+    #[cfg(target_os = "windows")]
+    let mouse = window
+        .cursor_position()
+        .map(|p| [p.x, p.y])
+        .unwrap_or([0., 0.]);
+    #[cfg(target_os = "macos")]
     let screens: Vec<_> = window
         .available_monitors()
         .unwrap_or_default()
@@ -161,8 +234,12 @@ fn present(window: &WebviewWindow, home: bool) -> tauri::Result<()> {
         desired.size = Some([800., 600.]);
         [800., 600.]
     };
+    #[cfg(target_os = "macos")]
     let _ = window.set_visible_on_all_workspaces(true);
     window.set_min_size(Some(LogicalSize::new(minimum[0], minimum[1])))?;
+    #[cfg(target_os = "windows")]
+    place(window, mouse, desired, minimum)?;
+    #[cfg(target_os = "macos")]
     if let Some(([x, y], [w, h])) = layout(&screens, mouse, desired, minimum) {
         window.set_size(LogicalSize::new(w, h))?;
         window.set_position(LogicalPosition::new(x, y))?;
@@ -181,18 +258,21 @@ pub fn open_settings_window() {
     let window = match app.get_webview_window("settings") {
         Some(w) => w,
         None => {
-            let result = tauri::WebviewWindowBuilder::new(
+            let builder = tauri::WebviewWindowBuilder::new(
                 app,
                 "settings",
                 tauri::WebviewUrl::App("index.html".into()),
             )
-            .title("Settings")
             .visible(false)
-            .disable_drag_drop_handler()
-            .title_bar_style(tauri::TitleBarStyle::Overlay)
-            .hidden_title(true)
-            .build();
-            match result {
+            .disable_drag_drop_handler();
+            #[cfg(target_os = "macos")]
+            let builder = builder
+                .title("Settings")
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true);
+            #[cfg(target_os = "windows")]
+            let builder = builder.title("随问设置");
+            match builder.build() {
                 Ok(w) => w,
                 Err(err) => {
                     warn!("创建设置窗口失败 {err}");
@@ -208,19 +288,23 @@ pub fn open_settings_window() {
 
 pub fn preload_home(app: &AppHandle) -> tauri::Result<()> {
     if app.get_webview_window("home").is_none() {
-        let window = tauri::WebviewWindowBuilder::new(
+        let builder = tauri::WebviewWindowBuilder::new(
             app,
             "home",
             tauri::WebviewUrl::App("index.html".into()),
         )
-        .title("Home")
         .inner_size(500., 400.)
         .center()
         .visible(false)
-        .focused(false)
-        .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true)
-        .build()?;
+        .focused(false);
+        #[cfg(target_os = "macos")]
+        let builder = builder
+            .title("Home")
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true);
+        #[cfg(target_os = "windows")]
+        let builder = builder.title("随问");
+        let window = builder.build()?;
         track_geometry(&window);
     }
     Ok(())
@@ -286,6 +370,15 @@ pub fn handle_text_selection_shortcut(app: &AppHandle, _: &Shortcut, event: Shor
         return;
     }
     let id = INPUT.lock().unwrap().begin();
+    #[cfg(target_os = "windows")]
+    {
+        let source = crate::selection_win::foreground();
+        let handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            finish_input(&handle, id, crate::selection_win::selected_text(source));
+        });
+    }
+    #[cfg(target_os = "macos")]
     match get_selected_text::get_selected_text() {
         Ok(text) => submit_text(app, id, text),
         Err(_) => warn!("未取得选中文本"),
@@ -299,21 +392,40 @@ pub fn handle_screenshot_ocr_shortcut(app: &AppHandle, _: &Shortcut, event: Shor
     let id = INPUT.lock().unwrap().begin();
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        match selected_text(&handle, || INPUT.lock().unwrap().latest == id) {
-            Ok(Some(text)) => {
-                let h = handle.clone();
-                let _ = handle.run_on_main_thread(move || submit_text(&h, id, text));
+        let result = selected_text(&handle, || INPUT.lock().unwrap().latest == id);
+        finish_input(&handle, id, result);
+    });
+}
+
+fn finish_input(app: &AppHandle, id: u64, result: Result<Option<String>, String>) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || match result {
+        Ok(Some(text)) => submit_text(&handle, id, text),
+        Ok(None) => {}
+        #[cfg(target_os = "macos")]
+        Err(_) => warn!("截图文字识别失败"),
+        #[cfg(target_os = "windows")]
+        Err(notice) => {
+            // Local guidance is never entered into the request path.
+            let mut pending = INPUT.lock().unwrap();
+            if pending.latest != id {
+                return;
             }
-            Ok(None) => {}
-            Err(_) => warn!("截图文字识别失败"),
+            pending.payload = Some(json!({"requestId":id,"notice":notice,"payload":""}));
+            drop(pending);
+            open_main_window(&handle);
         }
     });
 }
 
+pub fn activate(app: &AppHandle) {
+    INPUT.lock().unwrap().begin();
+    open_main_window(app);
+}
+
 pub fn handle_app_activation_shortcut(app: &AppHandle, _: &Shortcut, event: ShortcutEvent) {
     if event.state() == ShortcutState::Pressed {
-        INPUT.lock().unwrap().begin();
-        open_main_window(app);
+        activate(app);
     }
 }
 
