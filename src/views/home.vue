@@ -46,10 +46,14 @@ function refocus(){
 async function drain(){
   if(!loaded || !config.value)return
   const current=session
-  const item=await invoke<{requestId:number,payload:string}|null>('take_input')
+  const item=await invoke<{requestId:number,payload:string,notice?:string}|null>('take_input')
   if(current===session && item && item.requestId>latest){
     latest=item.requestId
     clearTimeout(blurTimer)
+    if(item.notice){
+      ElMessage.warning(item.notice)
+      return
+    }
     deepseekExplanationRef.value?.reset()
     messages.value=[{role:'user',content:item.payload.trim()}]
   }

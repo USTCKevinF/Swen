@@ -1,0 +1,6 @@
+{
+  "src/components/settings/ProviderForm.vue": "944a00b32d7c016a60904d4ddc2e50c31f117e6c744387816b4cdab6b9437141",
+  "src/components/settings/model.vue": "a6a412815e67d1927f9b238f5be011648378d6db13350cc6226e3fe4851a31f2",
+  "src/views/settings.vue": "3a35a9b0e200e3ea2b94ade3f718daabb1ceda0d36a58e72e927434bfd959958",
+  "src-tauri/src/tray.rs": "5652ba58da7f32778ca1828863e56e266c75554256b3efe8913b1a37ef4c6def"
+}

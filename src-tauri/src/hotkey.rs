@@ -10,20 +10,29 @@ use tauri::{AppHandle, WebviewWindow};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent};
 
 type Handler = fn(&AppHandle, &Shortcut, ShortcutEvent);
+macro_rules! alt {
+    ($key:literal) => {
+        if cfg!(target_os = "windows") {
+            concat!("Alt+", $key)
+        } else {
+            concat!("Option+", $key)
+        }
+    };
+}
 const BINDINGS: [(&str, &str, Handler); 3] = [
     (
         "shortcut_text_selection",
-        "Option+E",
+        alt!("E"),
         handle_text_selection_shortcut,
     ),
     (
         "shortcut_screenshot_ocr",
-        "Option+W",
+        alt!("W"),
         handle_screenshot_ocr_shortcut,
     ),
     (
         "shortcut_app_activation",
-        "Option+Q",
+        alt!("Q"),
         handle_app_activation_shortcut,
     ),
 ];
@@ -89,9 +98,28 @@ fn replace(
     Ok(())
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn windows_shortcut_allowed(key: Shortcut) -> bool {
+    use tauri_plugin_global_shortcut::Modifiers;
+    // Global shortcuts also fire while editing another application. A plain
+    // letter (or Shift+letter) must never send a selection to a provider.
+    key.mods
+        .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER)
+        || key
+            .key
+            .to_string()
+            .strip_prefix('F')
+            .and_then(|n| n.parse::<u8>().ok())
+            .is_some_and(|n| (1..=24).contains(&n))
+}
+
 fn apply(name: &str, key: &str, persist: bool) -> Result<(), String> {
     let &(name, _, handler) = BINDINGS.iter().find(|b| b.0 == name).ok_or("未知快捷键")?;
     let next = key.trim().parse::<Shortcut>().map_err(|_| "无效的快捷键")?;
+    #[cfg(target_os = "windows")]
+    if !windows_shortcut_allowed(next) {
+        return Err("请使用含 Ctrl、Alt 或 Win 的组合键，或单独使用功能键。".into());
+    }
     let manager = APP.get().unwrap().global_shortcut();
     let mut active = ACTIVE.lock().map_err(|_| "无法读取快捷键状态")?;
     replace(
@@ -159,6 +187,16 @@ mod tests {
     use std::cell::RefCell;
 
     #[test]
+    fn typing_never_triggers_a_windows_shortcut() {
+        for key in ["E", "Shift+E", "Space", "Digit3"] {
+            assert!(!windows_shortcut_allowed(key.parse().unwrap()), "{key}");
+        }
+        for key in ["F6", "Ctrl+E", "Alt+W", "Super+Q"] {
+            assert!(windows_shortcut_allowed(key.parse().unwrap()), "{key}");
+        }
+    }
+
+    #[test]
     fn startup_continues_after_conflict() {
         let mut attempted = vec![];
         let result = for_bindings("all", |name, default| {
@@ -183,9 +221,9 @@ mod tests {
 
     #[test]
     fn conflict_and_save_failure_preserve_old_binding() {
-        let old = "Option+E".parse::<Shortcut>().unwrap();
-        let conflict = "Option+W".parse::<Shortcut>().unwrap();
-        let next = "Option+T".parse::<Shortcut>().unwrap();
+        let old = alt!("E").parse::<Shortcut>().unwrap();
+        let conflict = alt!("W").parse::<Shortcut>().unwrap();
+        let next = alt!("T").parse::<Shortcut>().unwrap();
         let keys = RefCell::new(vec![old, conflict]);
         let add = |k| {
             if keys.borrow().contains(&k) {

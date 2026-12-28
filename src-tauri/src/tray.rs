@@ -10,6 +10,14 @@ use tauri::{
 
 fn menu(app: &AppHandle, book: &Book) -> tauri::Result<Menu<Wry>> {
     let menu = Menu::new(app)?;
+    #[cfg(target_os = "windows")]
+    menu.append(&MenuItem::with_id(
+        app,
+        "ask",
+        "打开随问",
+        true,
+        None::<&str>,
+    )?)?;
     let choices = Submenu::new(app, "切换模型", true)?;
     let mut count = 0;
     for p in book.providers.iter().filter(|p| p.configured()) {
@@ -53,6 +61,8 @@ pub fn init_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         .icon(app.default_window_icon().unwrap().clone())
         .show_menu_on_left_click(true)
         .on_menu_event(move |app, event| match event.id.as_ref() {
+            #[cfg(target_os = "windows")]
+            "ask" => crate::windows::activate(app),
             "config" => open_settings_window(),
             "quit" => app.exit(0),
             id => {

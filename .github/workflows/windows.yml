@@ -1,0 +1,101 @@
+name: Windows x64
+on:
+  push:
+    branches: [main, 'feat/windows-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: swen-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Keep source and UI checksums consistent across platforms
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+      - name: Check frontend and platform UI
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node tests/ui-baseline.mjs
+      - name: Select MSVC and identify Rust toolchain
+        id: rust
+        run: |
+          rustup default stable-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "version=$(rustc --version | ForEach-Object { ($_ -split ' ')[1] })" >> $env:GITHUB_OUTPUT
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: cargo-cache
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target/release/deps
+            src-tauri/target/release/build
+            src-tauri/target/release/.fingerprint
+          key: swen-win-x64-${{ steps.rust.outputs.version }}-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml') }}
+          restore-keys: |
+            swen-win-x64-${{ steps.rust.outputs.version }}-
+      - name: Build the per-user NSIS installer
+        id: build
+        run: npm run tauri -- build --ci --bundles nsis -- --locked
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target/release/deps
+            src-tauri/target/release/build
+            src-tauri/target/release/.fingerprint
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+      - name: Test native services and local credentials
+        working-directory: src-tauri
+        run: cargo test --release --locked --features custom-protocol --lib -- --nocapture
+      - name: Install and verify the packaged application
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        env:
+          SWEN_RUNNER: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $packages = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe)
+          if ($packages.Count -ne 1) { throw 'Expected one NSIS setup executable' }
+          $setup = $packages[0].FullName
+          $root = Join-Path $env:RUNNER_TEMP 'SwenTest'
+          $install = Start-Process -FilePath $setup -ArgumentList "/S /D=$root" -Wait -PassThru
+          if ($install.ExitCode) { throw "NSIS failed with code $($install.ExitCode)" }
+          $exe = Join-Path $root 'Swen.exe'
+          if (!(Test-Path -LiteralPath $exe)) { throw 'Application was not installed' }
+          if (Get-ChildItem $root -Recurse -Filter '*-apple-darwin') { throw 'Unexpected macOS resource' }
+          ./tools/windows-smoke.ps1 -Exe $exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path out | Out-Null
+          $name = 'Swen-' + (Get-Content package.json -Raw | ConvertFrom-Json).version + '-windows-x64-beta-setup.exe'
+          Copy-Item $setup "out/$name"
+          $hash = (Get-FileHash "out/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content -Encoding ascii "out/$name.sha256"
+          "Windows x64 SHA-256 $hash" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: Swen-windows-x64-beta
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

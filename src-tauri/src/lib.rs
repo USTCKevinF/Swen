@@ -2,24 +2,34 @@
 mod config;
 mod hotkey;
 mod http;
+#[cfg(target_os = "windows")]
+mod instance_win;
 mod llm;
+#[cfg(target_os = "macos")]
 mod ocr;
 mod profiles;
+#[cfg_attr(target_os = "windows", path = "screenshot_win.rs")]
 mod screenshot;
+#[cfg(target_os = "windows")]
+mod selection_win;
 mod tray;
 mod vault;
 mod windows;
 
+use crate::windows::open_settings_window;
 use hotkey::{initialize_default_shortcuts, initialize_shortcut_handler};
 use log::info;
 use once_cell::sync::OnceCell;
-use windows::open_settings_window;
 
 // Global AppHandle
 pub static APP: OnceCell<tauri::AppHandle> = OnceCell::new();
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "windows")]
+    let Some(instance) = instance_win::acquire().expect("无法启动随问实例") else {
+        return;
+    };
     tauri::Builder::default()
         .plugin(tauri_plugin_sql::Builder::new().build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -30,7 +40,7 @@ pub fn run() {
         )
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
+        .setup(move |app| {
             info!("============== Start App ==============");
             #[cfg(target_os = "macos")]
             {
@@ -54,6 +64,8 @@ pub fn run() {
                 Err(e) => log::warn!("Failed to register global shortcut: {}", e),
             }
             windows::preload_home(app.handle())?;
+            #[cfg(target_os = "windows")]
+            instance_win::listen(instance, app.handle().clone())?;
             // Check First Run
             if profiles::book()?.active_profile().is_none() {
                 // Open Config Window

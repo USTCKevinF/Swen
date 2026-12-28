@@ -37,6 +37,8 @@ if (process.argv.includes('--from-original')) {
   Object.assign(baseline, JSON.parse(readFileSync(new URL('./ui-stream-baseline.json', import.meta.url), 'utf8')))
   // 1.3 adds the optional image tray and model capability controls.
   Object.assign(baseline, JSON.parse(readFileSync(new URL('./ui-images.json', import.meta.url), 'utf8')))
+  // The desktop labels, settings title bar and tray differ on Windows.
+  Object.assign(baseline, JSON.parse(readFileSync(new URL('./ui-windows.json', import.meta.url), 'utf8')))
   const retired = 'src/views/screenshot.vue'
   assert.equal(existsSync(retired), false, 'The old web overlay was retired in favor of native capture')
   delete baseline[retired]
